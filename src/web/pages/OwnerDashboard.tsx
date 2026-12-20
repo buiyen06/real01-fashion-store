@@ -145,6 +145,7 @@ export function OwnerDashboard({ user, onLogout }: { user: StaffProfile; onLogou
   // Orders state
   const [orders, setOrders] = useState<AdminOrder[]>([]);
   const [orderStatusFilter, setOrderStatusFilter] = useState('all');
+  const [orderSearch, setOrderSearch] = useState('');
   const [expandedOrderId, setExpandedOrderId] = useState<string>('');
   const [payAmount, setPayAmount] = useState<Record<string, string>>({});
   const [payRef, setPayRef] = useState<Record<string, string>>({});
@@ -231,6 +232,11 @@ export function OwnerDashboard({ user, onLogout }: { user: StaffProfile; onLogou
     setStaffList(stRes.staff || []);
     setTelegramLogs(tgRes.logs || []);
   };
+
+  useEffect(() => {
+    // Always load real KPI datasets (orders, products, monthly report) on initial mount
+    Promise.all([loadOrders('all'), loadProducts(), loadReport('month')]).catch((e) => setError(e.message));
+  }, []);
 
   useEffect(() => {
     setError('');
@@ -340,9 +346,74 @@ export function OwnerDashboard({ user, onLogout }: { user: StaffProfile; onLogou
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 pt-4 space-y-4">
-        {notice && <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs text-emerald-900">{notice}</div>}
-        {error && <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-800">{error}</div>}
+      <main className="max-w-6xl mx-auto px-4 pt-5 space-y-5">
+        {/* Real-Data Executive KPI Strip */}
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <button
+            type="button"
+            onClick={() => setTab('reports')}
+            className="text-left border border-[#E7E2DA] bg-white p-4 hover:border-[#9A7B56] transition"
+          >
+            <p className="text-[10px] uppercase tracking-[0.16em] text-[#78716C]">Doanh thu thuần (tháng)</p>
+            <p className="mt-1.5 font-serif-brand text-2xl sm:text-3xl font-semibold text-[#1C1917]">
+              {report ? formatVnd(report.sales_revenue.net_sales_revenue_vnd) : '—'}
+            </p>
+            <p className="mt-1 text-[11px] text-[#78716C]">
+              {report ? `${report.sales_revenue.completed_orders_count} đơn hoàn thành` : 'Đang tải...'}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTab('reports')}
+            className="text-left border border-[#E7E2DA] bg-white p-4 hover:border-[#9A7B56] transition"
+          >
+            <p className="text-[10px] uppercase tracking-[0.16em] text-[#78716C]">Dòng tiền thực thu ròng</p>
+            <p className="mt-1.5 font-serif-brand text-2xl sm:text-3xl font-semibold text-[#9A7B56]">
+              {report ? formatVnd(report.cashflow.net_cashflow_vnd) : '—'}
+            </p>
+            <p className="mt-1 text-[11px] text-[#78716C]">
+              {report ? `Nhận ${formatVnd(report.cashflow.total_received_vnd)}` : 'Đang tải...'}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setTab('orders');
+              setOrderStatusFilter('pending_confirmation');
+              loadOrders('pending_confirmation');
+            }}
+            className="text-left border border-[#E7E2DA] bg-white p-4 hover:border-[#9A7B56] transition"
+          >
+            <p className="text-[10px] uppercase tracking-[0.16em] text-[#78716C]">Đơn chờ xác nhận</p>
+            <p className="mt-1.5 font-serif-brand text-2xl sm:text-3xl font-semibold text-[#1C1917]">
+              {orders.filter((o) => o.order_status === 'pending_confirmation').length}
+            </p>
+            <p className="mt-1 text-[11px] text-amber-800">
+              {orders.filter((o) => o.reconcile_overdue).length > 0
+                ? `${orders.filter((o) => o.reconcile_overdue).length} đơn quá hạn đối soát 24h`
+                : 'Không có đơn quá hạn 24h'}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTab('products')}
+            className="text-left border border-[#E7E2DA] bg-white p-4 hover:border-[#9A7B56] transition"
+          >
+            <p className="text-[10px] uppercase tracking-[0.16em] text-[#78716C]">Cảnh báo tồn kho thấp</p>
+            <p className="mt-1.5 font-serif-brand text-2xl sm:text-3xl font-semibold text-rose-700">
+              {products.flatMap((p) => p.variants).filter((v) => v.available_stock <= 1).length}
+            </p>
+            <p className="mt-1 text-[11px] text-[#78716C]">
+              Biến thể còn &le; 1 sản phẩm khả dụng
+            </p>
+          </button>
+        </section>
+
+        {notice && <div className="bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs text-emerald-900">{notice}</div>}
+        {error && <div className="bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-800">{error}</div>}
 
         {/* ================= TAB 1: ORDERS ================= */}
         {tab === 'orders' && (
@@ -373,23 +444,50 @@ export function OwnerDashboard({ user, onLogout }: { user: StaffProfile; onLogou
                   </button>
                 ))}
               </div>
-              <button
-                type="button"
-                onClick={() => loadOrders(orderStatusFilter)}
-                className="h-8 px-3 rounded-lg border border-[#E7E2DA] bg-white text-xs inline-flex items-center gap-1"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Làm mới
-              </button>
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <input
+                  type="text"
+                  value={orderSearch}
+                  onChange={(e) => setOrderSearch(e.target.value)}
+                  placeholder="Tìm mã đơn, tên hoặc SĐT..."
+                  className="flex-1 sm:w-52 h-8 px-3 border border-[#E7E2DA] bg-white text-xs focus:outline-none focus:border-[#9A7B56]"
+                />
+                <button
+                  type="button"
+                  onClick={() => loadOrders(orderStatusFilter)}
+                  className="h-8 px-3 border border-[#E7E2DA] bg-white text-xs inline-flex items-center gap-1 shrink-0"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Làm mới
+                </button>
+              </div>
             </div>
 
-            {orders.length === 0 ? (
-              <div className="rounded-2xl border border-[#E7E2DA] bg-white p-8 text-center text-xs text-[#78716C]">
-                Không có đơn hàng nào trong nhóm này.
+            {orders.filter((o) => {
+              const q = orderSearch.trim().toLowerCase();
+              if (!q) return true;
+              return (
+                o.order_code.toLowerCase().includes(q) ||
+                o.customer_name.toLowerCase().includes(q) ||
+                o.customer_phone.toLowerCase().includes(q)
+              );
+            }).length === 0 ? (
+              <div className="border border-[#E7E2DA] bg-white p-8 text-center text-xs text-[#78716C]">
+                Không có đơn hàng nào khớp bộ lọc hiện tại.
               </div>
             ) : (
               <div className="space-y-3">
-                {orders.map((o) => {
+                {orders
+                  .filter((o) => {
+                    const q = orderSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      o.order_code.toLowerCase().includes(q) ||
+                      o.customer_name.toLowerCase().includes(q) ||
+                      o.customer_phone.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((o) => {
                   const expanded = expandedOrderId === o.id;
                   return (
                     <article key={o.id} className="rounded-2xl border border-[#E7E2DA] bg-white p-4 space-y-3">
@@ -841,15 +939,34 @@ export function OwnerDashboard({ user, onLogout }: { user: StaffProfile; onLogou
             )}
 
             <div className="space-y-3">
-              {products.map((p) => (
-                <article key={p.id} className="rounded-2xl border border-[#E7E2DA] bg-white p-4 space-y-3">
+              {products.map((p) => {
+                const thumb = p.images.find((i) => i.is_primary)?.image_url || p.images[0]?.image_url || '';
+                const lowCount = p.variants.filter((v) => v.available_stock <= 1).length;
+                return (
+                <article key={p.id} className="border border-[#E7E2DA] bg-white p-4 space-y-3">
                   <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-[11px] text-[#9A7B56] font-medium">{p.code}</p>
-                      <h3 className="text-sm font-semibold">{p.name}</h3>
-                      <p className="text-xs font-semibold text-[#1C1917] mt-0.5">{formatVnd(p.price_vnd)}</p>
+                    <div className="flex items-start gap-3">
+                      {thumb && (
+                        <img
+                          src={thumb}
+                          alt={p.name}
+                          className="w-14 h-[74px] object-cover border border-[#E7E2DA] shrink-0 bg-[#EFECE6]"
+                        />
+                      )}
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="text-[11px] uppercase tracking-wider text-[#9A7B56] font-medium">{p.code}</p>
+                          {lowCount > 0 && (
+                            <span className="px-2 py-0.5 bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-medium">
+                              {lowCount} biến thể tồn thấp
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="text-sm font-semibold mt-0.5">{p.name}</h3>
+                        <p className="text-xs font-semibold text-[#1C1917] mt-0.5">{formatVnd(p.price_vnd)}</p>
+                      </div>
                     </div>
-                    <span className="px-2.5 py-1 rounded-full border border-[#E7E2DA] bg-[#FAF8F5] text-[11px]">{p.status}</span>
+                    <span className="px-2.5 py-1 border border-[#E7E2DA] bg-[#FAF8F5] text-[11px] shrink-0">{p.status}</span>
                   </div>
 
                   <div className="overflow-x-auto">
@@ -913,7 +1030,7 @@ export function OwnerDashboard({ user, onLogout }: { user: StaffProfile; onLogou
                     </table>
                   </div>
                 </article>
-              ))}
+              );})}
             </div>
           </div>
         )}

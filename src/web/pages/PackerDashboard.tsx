@@ -74,16 +74,16 @@ export function PackerDashboard({ user, onLogout }: Props) {
   return (
     <div className="min-h-screen bg-[#FAF8F5] text-[#1C1917] overflow-x-hidden">
       <header className="sticky top-0 z-20 bg-[#FAF8F5]/95 backdrop-blur border-b border-[#E7E2DA]">
-        <div className="max-w-4xl mx-auto px-4 h-14 flex items-center justify-between gap-2">
-          <div>
-            <p className="font-serif-brand text-xl font-semibold leading-none">LINH STUDIO</p>
-            <p className="text-[11px] text-[#9A7B56] font-medium">Đóng gói · {user.full_name}</p>
+        <div className="max-w-4xl mx-auto px-4 py-2.5 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="font-serif-brand text-lg sm:text-xl font-semibold leading-tight whitespace-nowrap">LINH STUDIO</p>
+            <p className="text-[11px] text-[#9A7B56] font-medium truncate">Đóng gói · {user.full_name}</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={loadOrders}
-              className="h-9 px-3 rounded-lg border border-[#E7E2DA] bg-white text-xs font-medium inline-flex items-center gap-1"
+              className="h-9 px-2.5 sm:px-3 rounded-lg border border-[#E7E2DA] bg-white text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               Làm mới
@@ -91,7 +91,7 @@ export function PackerDashboard({ user, onLogout }: Props) {
             <button
               type="button"
               onClick={onLogout}
-              className="h-9 px-3 rounded-lg border border-[#E7E2DA] bg-white text-xs font-medium inline-flex items-center gap-1 text-rose-700"
+              className="h-9 px-2.5 sm:px-3 rounded-lg border border-[#E7E2DA] bg-white text-xs font-medium inline-flex items-center gap-1 text-rose-700 whitespace-nowrap"
             >
               <LogOut className="w-3.5 h-3.5" />
               Thoát
