@@ -8,6 +8,7 @@ export interface Env {
   TELEGRAM_PACKER_CHAT_ID?: string;
   APP_NAME?: string;
   TIMEZONE?: string;
+  MAINTENANCE_ISOLATE_REPORT_TRANSFER?: string;
 }
 
 export interface StaffUser {

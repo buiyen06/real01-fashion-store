@@ -412,6 +412,16 @@ app.get('/api/orders/lookup/:token', async (c) => {
 
 // Customer clicks "Tôi đã chuyển khoản" (Expand-Contract: calls report_bank_transfer_v2 with safe fallback on Old DB)
 app.post('/api/orders/lookup/:token/report-transfer', async (c) => {
+  if (c.env.MAINTENANCE_ISOLATE_REPORT_TRANSFER === '1') {
+    return c.json(
+      {
+        error:
+          'Hệ thống đang bảo trì ngắn để nâng cấp đối soát chuyển khoản. Vui lòng thử lại sau 2 phút hoặc nhắn trực tiếp shop kèm mã đơn và ảnh biên lai để được ghi nhận đúng thời điểm.',
+        code: 'SERVICE_MAINTENANCE',
+      },
+      503,
+    );
+  }
   const token = c.req.param('token').trim();
   if (!/^[a-f0-9]{24,64}$/i.test(token)) {
     return c.json({ error: 'Mã tra cứu đơn hàng không hợp lệ.' }, 404);

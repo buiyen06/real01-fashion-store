@@ -328,6 +328,75 @@ BEGIN
 END;
 $$;
 
+-- 4. Hardens Telegram Outbox to prevent duplicate auto-resends on post-send DB write failures or worker crashes:
+--    - Adds nullable telegram_message_id BIGINT to record Telegram's accepted message_id.
+--    - Expands status CHECK to include 'uncertain' (never auto-retried; requires Owner verification in /admin).
+--    - Updates claim_telegram_notifications so stale 'processing' (>2 min) transitions to 'uncertain' instead of 'failed'.
+ALTER TABLE public.telegram_notifications
+  ADD COLUMN IF NOT EXISTS telegram_message_id BIGINT;
+
+DO $$
+DECLARE
+  v_conname TEXT;
+BEGIN
+  FOR v_conname IN
+    SELECT c.conname
+    FROM pg_constraint c
+    WHERE c.conrelid = 'public.telegram_notifications'::regclass
+      AND c.contype = 'c'
+      AND pg_get_constraintdef(c.oid) LIKE '%status%'
+  LOOP
+    EXECUTE format('ALTER TABLE public.telegram_notifications DROP CONSTRAINT %I', v_conname);
+  END LOOP;
+
+  ALTER TABLE public.telegram_notifications
+    ADD CONSTRAINT telegram_notifications_status_check
+    CHECK (status IN ('pending', 'processing', 'sent', 'failed', 'uncertain'));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.claim_telegram_notifications(p_limit INTEGER DEFAULT 10)
+RETURNS SETOF public.telegram_notifications
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  -- Stale 'processing' (> 2 minutes) indicates a worker crash or DB persistence failure mid-dispatch.
+  -- Transition to 'uncertain' (NOT 'failed') so Cron/dispatcher never auto-resends an unconfirmed message.
+  UPDATE public.telegram_notifications
+  SET status = 'uncertain',
+      locked_at = NULL,
+      last_error = COALESCE(
+        last_error,
+        '[CHƯA XÁC NHẬN GIAO TIN - KHÔNG TỰ GỬI LẠI] Phiên gửi trước bị gián đoạn khi đang xử lý; vui lòng kiểm tra nhóm Telegram trước khi bấm gửi lại thủ công.'
+      ),
+      updated_at = now()
+  WHERE status = 'processing' AND locked_at < now() - INTERVAL '2 minutes';
+
+  RETURN QUERY
+  WITH claimed AS (
+    SELECT id
+    FROM public.telegram_notifications
+    WHERE status IN ('pending', 'failed')
+      AND attempts < max_attempts
+      AND next_retry_at <= now()
+    ORDER BY created_at ASC
+    LIMIT p_limit
+    FOR UPDATE SKIP LOCKED
+  )
+  UPDATE public.telegram_notifications tn
+  SET status = 'processing',
+      locked_at = now(),
+      attempts = tn.attempts + 1,
+      is_retry = CASE WHEN tn.attempts > 0 THEN TRUE ELSE tn.is_retry END,
+      updated_at = now()
+  FROM claimed
+  WHERE tn.id = claimed.id
+  RETURNING tn.*;
+END;
+$$;
+
 REVOKE ALL ON FUNCTION public.internal_release_order_hold(UUID, TEXT, TEXT, UUID) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.internal_release_order_hold(UUID, TEXT, TEXT, UUID) TO service_role;
 
@@ -339,5 +408,8 @@ GRANT EXECUTE ON FUNCTION public.report_bank_transfer_v2(TEXT) TO service_role;
 
 REVOKE ALL ON FUNCTION public.report_bank_transfer(TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.report_bank_transfer(TEXT) TO service_role;
+
+REVOKE ALL ON FUNCTION public.claim_telegram_notifications(INTEGER) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_telegram_notifications(INTEGER) TO service_role;
 
 COMMIT;
