@@ -1,6 +1,9 @@
 -- 0006_fix_qa01_hold_expiry.sql
--- Fix QA-01: Enforce 30-minute VietQR hold expiration atomically in report_bank_transfer
+-- Fix QA-01: Enforce 30-minute VietQR hold expiration atomically in report_bank_transfer,
+-- preserve late_transfer_reported alert even when Cron/lazy-release cancelled the order first,
 -- and re-verify unpaid + expired conditions under FOR UPDATE lock in internal_release_order_hold.
+
+BEGIN;
 
 CREATE OR REPLACE FUNCTION public.internal_release_order_hold(
   p_order_id UUID,
@@ -178,6 +181,38 @@ BEGIN
     RAISE EXCEPTION 'INVALID_METHOD: Đơn hàng này không dùng phương thức chuyển khoản';
   END IF;
 
+  -- QA-01A: If Cron or lazy release already cancelled this unpaid VietQR order due to expiration,
+  -- preserve late-transfer awareness for Owner (deduped) and return consistent expired payload
+  -- WITHOUT releasing stock or coupon a second time. Manual cancels (release_cancel) still raise ORDER_CLOSED.
+  IF v_order.order_status = 'cancelled'
+     AND v_order.payment_status = 'unpaid'
+     AND EXISTS (
+       SELECT 1 FROM public.inventory_logs il
+       WHERE il.order_id = v_order.id
+         AND il.change_type = 'release_expire'
+     ) THEN
+    INSERT INTO public.telegram_notifications (order_id, channel, event_type, dedupe_key, message_text)
+    VALUES (
+      v_order.id,
+      'owner',
+      'late_transfer_reported',
+      v_order.order_code || ':late_transfer_reported',
+      '[CẢNH BÁO BÁO CHUYỂN KHOẢN SAU KHI HẾT HẠN 30P]' || E'\n' ||
+      'Mã đơn (đã hủy tự động): ' || v_order.order_code || E'\n' ||
+      'Khách: ' || v_order.customer_name || ' (' || public.mask_phone_vn(v_order.customer_phone) || ')' || E'\n' ||
+      'Số tiền đơn cũ: ' || public.format_vnd(v_order.total_vnd) || E'\n' ||
+      'Tồn kho đã được giải phóng. Nếu sao kê ngân hàng có tiền thật từ khách, vui lòng kiểm tra tồn kho để tạo đơn mới liên kết mã đơn cũ hoặc hoàn tiền 100%.'
+    ) ON CONFLICT (dedupe_key) DO NOTHING;
+
+    RETURN jsonb_build_object(
+      'order_code', v_order.order_code,
+      'order_status', 'cancelled',
+      'payment_status', 'unpaid',
+      'already_reported', FALSE,
+      'expired', TRUE
+    );
+  END IF;
+
   IF v_order.order_status <> 'pending_confirmation' THEN
     RAISE EXCEPTION 'ORDER_CLOSED: Đơn hàng đã thay đổi trạng thái (%)', v_order.order_status;
   END IF;
@@ -285,3 +320,5 @@ GRANT EXECUTE ON FUNCTION public.release_expired_orders(UUID[]) TO service_role;
 
 REVOKE ALL ON FUNCTION public.report_bank_transfer(TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.report_bank_transfer(TEXT) TO service_role;
+
+COMMIT;

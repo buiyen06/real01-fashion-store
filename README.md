@@ -9,7 +9,7 @@ Hệ thống bán hàng thời trang nữ **LINH STUDIO** (Dự án Thực chi�
 
 - `SPEC.md` — Đặc tả nghiệp vụ Bước 1 đã được Mentor & Chị Linh phê duyệt (9.6/10).
 - `SELF_AUDIT_STEP2.md` — Báo cáo tự kiểm định thực nghiệm Bước 2 kèm bằng chứng.
-- `supabase/migrations/` — 4 tệp migration PostgreSQL (schema 12 nhóm dữ liệu, RLS + RPC đóng gói tách dòng/cột, động cơ giao dịch tồn kho/thanh toán/báo cáo, và dữ liệu mẫu 12 sản phẩm / 72 biến thể).
+- `supabase/migrations/` — Các tệp migration PostgreSQL (`0001` → `0006`: schema 12 nhóm dữ liệu, RLS + RPC đóng gói tách dòng/cột, động cơ giao dịch tồn kho/thanh toán/báo cáo, dữ liệu mẫu 12 sản phẩm / 72 biến thể, phân quyền Postgres 17 và cơ chế xử lý hết hạn giữ hàng VietQR).
 - `src/worker/` — API máy chủ Cloudflare Workers (Hono), tích hợp Supabase REST/RPC, VietQR động, Outbox Telegram và Cron Trigger.
 - `src/web/` — Giao diện cửa hàng `/` (Mobile-First 390×844), tra cứu đơn bảo mật `/order/:token`, và trang quản trị `/admin` (Chủ shop & Nhân viên đóng gói).
 - `public/images/products/` — Bộ 12 ảnh Lookbook mẫu (ghi rõ là ảnh mẫu chờ thay bằng ảnh chụp thật của shop).

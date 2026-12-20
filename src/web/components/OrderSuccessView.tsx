@@ -29,18 +29,19 @@ export function OrderSuccessView({ order, vietqr, onContinueShopping }: Props) {
   const [reporting, setReporting] = useState(false);
   const [reportError, setReportError] = useState('');
   const [copiedField, setCopiedField] = useState<string>('');
-  const [secondsLeft, setSecondsLeft] = useState<number>(() => {
+  const [msLeft, setMsLeft] = useState<number>(() => {
     if (!order.hold_expires_at) return 0;
-    return Math.max(0, Math.floor((new Date(order.hold_expires_at).getTime() - Date.now()) / 1000));
+    return Math.max(0, new Date(order.hold_expires_at).getTime() - Date.now());
   });
-  const isHoldExpired = Boolean(order.hold_expires_at) && paymentStatus === 'unpaid' && secondsLeft <= 0;
+  const isHoldExpired = Boolean(order.hold_expires_at) && paymentStatus === 'unpaid' && msLeft <= 0;
+  const secondsLeft = msLeft > 0 ? Math.ceil(msLeft / 1000) : 0;
 
   useEffect(() => {
     if (!order.hold_expires_at || paymentStatus !== 'unpaid') return;
     const timer = setInterval(() => {
-      const diff = Math.max(0, Math.floor((new Date(order.hold_expires_at!).getTime() - Date.now()) / 1000));
-      setSecondsLeft(diff);
-    }, 1000);
+      const diffMs = Math.max(0, new Date(order.hold_expires_at!).getTime() - Date.now());
+      setMsLeft(diffMs);
+    }, 500);
     return () => clearInterval(timer);
   }, [order.hold_expires_at, paymentStatus]);
 
@@ -59,17 +60,25 @@ export function OrderSuccessView({ order, vietqr, onContinueShopping }: Props) {
     setReporting(true);
     setReportError('');
     try {
-      const res = await apiRequest<{ payment_status: string; order_status?: string }>(
+      const res = await apiRequest<{ payment_status: string; order_status?: string; expired?: boolean }>(
         `/api/orders/lookup/${encodeURIComponent(order.lookup_token)}/report-transfer`,
         { method: 'POST' },
       );
+      if (res.expired) {
+        setOrderStatus('cancelled');
+        setMsLeft(0);
+        setReportError(
+          'Thời hạn giữ hàng 30 phút đã kết thúc và tồn kho đã được giải phóng. Nếu bạn đã chuyển khoản sau khi hết hạn, shop đã ghi nhận cảnh báo để kiểm tra sao kê và hỗ trợ tạo đơn mới (nếu còn hàng) hoặc hoàn tiền 100%.',
+        );
+        return;
+      }
       setPaymentStatus(res.payment_status || 'pending_reconciliation');
       if (res.order_status) setOrderStatus(res.order_status);
     } catch (err) {
       const e = err as Error & { code?: string };
       if (e.code === 'HOLD_EXPIRED') {
         setOrderStatus('cancelled');
-        setSecondsLeft(0);
+        setMsLeft(0);
       }
       setReportError(e.message || 'Không thể gửi báo chuyển khoản.');
     } finally {
