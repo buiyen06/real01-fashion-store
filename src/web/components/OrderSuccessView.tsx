@@ -24,6 +24,7 @@ interface Props {
 }
 
 export function OrderSuccessView({ order, vietqr, onContinueShopping }: Props) {
+  const [orderStatus, setOrderStatus] = useState(order.order_status);
   const [paymentStatus, setPaymentStatus] = useState(order.payment_status);
   const [reporting, setReporting] = useState(false);
   const [reportError, setReportError] = useState('');
@@ -32,6 +33,7 @@ export function OrderSuccessView({ order, vietqr, onContinueShopping }: Props) {
     if (!order.hold_expires_at) return 0;
     return Math.max(0, Math.floor((new Date(order.hold_expires_at).getTime() - Date.now()) / 1000));
   });
+  const isHoldExpired = Boolean(order.hold_expires_at) && paymentStatus === 'unpaid' && secondsLeft <= 0;
 
   useEffect(() => {
     if (!order.hold_expires_at || paymentStatus !== 'unpaid') return;
@@ -53,16 +55,23 @@ export function OrderSuccessView({ order, vietqr, onContinueShopping }: Props) {
   };
 
   const handleReportTransfer = async () => {
+    if (isHoldExpired) return;
     setReporting(true);
     setReportError('');
     try {
-      const res = await apiRequest<{ payment_status: string }>(
+      const res = await apiRequest<{ payment_status: string; order_status?: string }>(
         `/api/orders/lookup/${encodeURIComponent(order.lookup_token)}/report-transfer`,
         { method: 'POST' },
       );
       setPaymentStatus(res.payment_status || 'pending_reconciliation');
+      if (res.order_status) setOrderStatus(res.order_status);
     } catch (err) {
-      setReportError(err instanceof Error ? err.message : 'Không thể gửi báo chuyển khoản.');
+      const e = err as Error & { code?: string };
+      if (e.code === 'HOLD_EXPIRED') {
+        setOrderStatus('cancelled');
+        setSecondsLeft(0);
+      }
+      setReportError(e.message || 'Không thể gửi báo chuyển khoản.');
     } finally {
       setReporting(false);
     }
@@ -80,7 +89,7 @@ export function OrderSuccessView({ order, vietqr, onContinueShopping }: Props) {
           <p className="text-[11px] uppercase tracking-[0.18em] text-[#9A7B56] font-medium">Đặt hàng thành công</p>
           <h3 className="font-serif-brand text-2xl font-semibold text-[#1C1917]">Mã đơn: {order.order_code}</h3>
           <p className="text-xs text-[#57534E] mt-1">
-            Trạng thái đơn: <span className="font-medium text-[#1C1917]">{ORDER_STATUS_LABELS[order.order_status] || order.order_status}</span> · Thanh toán:{' '}
+            Trạng thái đơn: <span className="font-medium text-[#1C1917]">{ORDER_STATUS_LABELS[orderStatus] || orderStatus}</span> · Thanh toán:{' '}
             <span className="font-medium text-[#1C1917]">{PAYMENT_STATUS_LABELS[paymentStatus] || paymentStatus}</span>
           </p>
         </div>
@@ -189,7 +198,7 @@ export function OrderSuccessView({ order, vietqr, onContinueShopping }: Props) {
 
           {reportError && <p className="mt-3 text-xs text-rose-700">{reportError}</p>}
 
-          {paymentStatus === 'unpaid' ? (
+          {paymentStatus === 'unpaid' && !isHoldExpired && orderStatus === 'pending_confirmation' ? (
             <button
               type="button"
               disabled={reporting}
@@ -198,6 +207,10 @@ export function OrderSuccessView({ order, vietqr, onContinueShopping }: Props) {
             >
               {reporting ? 'Đang gửi thông báo đối soát...' : 'Tôi đã chuyển khoản'}
             </button>
+          ) : paymentStatus === 'unpaid' && (isHoldExpired || orderStatus === 'cancelled') ? (
+            <div className="mt-4 rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-3 text-xs text-rose-900">
+              Thời hạn giữ hàng 30 phút đã kết thúc. Nếu bạn đã lỡ chuyển khoản sau khi hết hạn, vui lòng liên hệ LINH STUDIO kèm mã đơn <strong>{order.order_code}</strong> và ảnh biên lai để shop kiểm tra tồn kho tạo đơn mới hoặc hoàn tiền 100%.
+            </div>
           ) : (
             <div className="mt-4 rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-3 text-xs text-emerald-900">
               Shop đã nhận thông báo chuyển khoản của bạn. Đơn đang ở trạng thái <strong>Chờ đối soát</strong> và được giữ hàng an toàn để Chủ shop kiểm tra biến động số dư và duyệt đóng gói.

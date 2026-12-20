@@ -421,6 +421,17 @@ app.post('/api/orders/lookup/:token/report-transfer', async (c) => {
     const db = new SupabaseClient(c.env);
     const result = await db.rpc<Record<string, unknown>>('report_bank_transfer', { p_lookup_token: token });
     c.executionCtx.waitUntil(dispatchTelegramOutbox(c.env, db, 5).catch(() => {}));
+    if (result?.expired === true) {
+      return c.json(
+        {
+          ...result,
+          code: 'HOLD_EXPIRED',
+          error:
+            'Thời hạn giữ hàng 30 phút đã kết thúc và tồn kho đã được giải phóng. Nếu bạn đã chuyển khoản sau khi hết hạn, shop đã ghi nhận cảnh báo để kiểm tra sao kê và hỗ trợ tạo đơn mới (nếu còn hàng) hoặc hoàn tiền 100%.',
+        },
+        409,
+      );
+    }
     return c.json(result);
   } catch (err) {
     const mapped = mapPgError(err instanceof Error ? err.message : '');

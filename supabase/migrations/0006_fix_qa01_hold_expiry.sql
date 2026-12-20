@@ -1,0 +1,287 @@
+-- 0006_fix_qa01_hold_expiry.sql
+-- Fix QA-01: Enforce 30-minute VietQR hold expiration atomically in report_bank_transfer
+-- and re-verify unpaid + expired conditions under FOR UPDATE lock in internal_release_order_hold.
+
+CREATE OR REPLACE FUNCTION public.internal_release_order_hold(
+  p_order_id UUID,
+  p_reason TEXT,
+  p_change_type TEXT,
+  p_actor_id UUID DEFAULT NULL
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_order public.orders%ROWTYPE;
+  v_item RECORD;
+  v_var public.product_variants%ROWTYPE;
+BEGIN
+  SELECT * INTO v_order
+  FROM public.orders
+  WHERE id = p_order_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ORDER_NOT_FOUND';
+  END IF;
+
+  -- Already cancelled or shipped: idempotently reject double release
+  IF v_order.order_status NOT IN ('pending_confirmation', 'confirmed') OR v_order.stock_released = TRUE THEN
+    RETURN FALSE;
+  END IF;
+
+  IF v_order.stock_shipped = TRUE THEN
+    RAISE EXCEPTION 'ORDER_ALREADY_SHIPPED: Không thể hủy đơn đã bàn giao vận chuyển';
+  END IF;
+
+  -- Race-condition guard for automatic expiration:
+  -- Re-verify under FOR UPDATE lock that order is STILL pending_confirmation + unpaid VietQR + past hold_expires_at.
+  -- Never auto-cancel an order that was concurrently paid, partially paid, confirmed, or validly reported in time.
+  IF p_change_type = 'release_expire' THEN
+    IF v_order.order_status <> 'pending_confirmation'
+       OR v_order.payment_method <> 'vietqr'
+       OR v_order.payment_status <> 'unpaid'
+       OR v_order.hold_expires_at IS NULL
+       OR v_order.hold_expires_at > clock_timestamp() THEN
+      RETURN FALSE;
+    END IF;
+  END IF;
+
+  -- Release reserved_stock in deterministic variant_id order to avoid deadlocks
+  FOR v_item IN
+    SELECT oi.variant_id, SUM(oi.quantity)::INTEGER AS qty
+    FROM public.order_items oi
+    WHERE oi.order_id = v_order.id
+    GROUP BY oi.variant_id
+    ORDER BY oi.variant_id ASC
+  LOOP
+    SELECT * INTO v_var
+    FROM public.product_variants
+    WHERE id = v_item.variant_id
+    FOR UPDATE;
+
+    UPDATE public.product_variants
+    SET reserved_stock = reserved_stock - v_item.qty,
+        updated_at = now()
+    WHERE id = v_var.id;
+
+    INSERT INTO public.inventory_logs (
+      variant_id, order_id, change_type,
+      delta_physical, delta_reserved,
+      physical_before, physical_after,
+      reserved_before, reserved_after,
+      actor_id, note
+    ) VALUES (
+      v_var.id, v_order.id, p_change_type,
+      0, -v_item.qty,
+      v_var.physical_stock, v_var.physical_stock,
+      v_var.reserved_stock, v_var.reserved_stock - v_item.qty,
+      p_actor_id, COALESCE(p_reason, 'Giải phóng tồn đang giữ')
+    );
+  END LOOP;
+
+  -- Restore coupon usage ONCE if applicable
+  IF v_order.coupon_id IS NOT NULL AND v_order.coupon_restored = FALSE THEN
+    PERFORM 1 FROM public.coupons WHERE id = v_order.coupon_id FOR UPDATE;
+    UPDATE public.coupons
+    SET used_count = GREATEST(used_count - 1, 0),
+        updated_at = now()
+    WHERE id = v_order.coupon_id;
+
+    UPDATE public.coupon_usages
+    SET status = 'restored',
+        updated_at = now()
+    WHERE order_id = v_order.id AND status <> 'restored';
+  END IF;
+
+  UPDATE public.orders
+  SET order_status = 'cancelled',
+      cancelled_at = now(),
+      cancel_reason = p_reason,
+      stock_released = TRUE,
+      coupon_restored = TRUE,
+      updated_at = now()
+  WHERE id = v_order.id;
+
+  RETURN TRUE;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.release_expired_orders(p_variant_ids UUID[] DEFAULT NULL)
+RETURNS INTEGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_rec RECORD;
+  v_count INTEGER := 0;
+  v_released BOOLEAN;
+BEGIN
+  FOR v_rec IN
+    SELECT o.id
+    FROM public.orders o
+    WHERE o.order_status = 'pending_confirmation'
+      AND o.payment_method = 'vietqr'
+      AND o.payment_status = 'unpaid'
+      AND o.hold_expires_at IS NOT NULL
+      AND o.hold_expires_at <= clock_timestamp()
+      AND o.stock_released = FALSE
+      AND (
+        p_variant_ids IS NULL
+        OR EXISTS (
+          SELECT 1 FROM public.order_items oi
+          WHERE oi.order_id = o.id AND oi.variant_id = ANY(p_variant_ids)
+        )
+      )
+    ORDER BY o.created_at ASC
+  LOOP
+    v_released := public.internal_release_order_hold(
+      v_rec.id,
+      'Tự động hủy do quá thời hạn 30 phút chưa báo chuyển khoản',
+      'release_expire',
+      NULL
+    );
+    IF v_released THEN
+      v_count := v_count + 1;
+    END IF;
+  END LOOP;
+
+  RETURN v_count;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.report_bank_transfer(p_lookup_token TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_order public.orders%ROWTYPE;
+  v_customer public.customers%ROWTYPE;
+  v_reconcile_due TIMESTAMPTZ;
+  v_now TIMESTAMPTZ;
+BEGIN
+  SELECT * INTO v_order
+  FROM public.orders
+  WHERE lookup_token = p_lookup_token
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ORDER_NOT_FOUND: Không tìm thấy đơn hàng';
+  END IF;
+
+  IF v_order.payment_method <> 'vietqr' THEN
+    RAISE EXCEPTION 'INVALID_METHOD: Đơn hàng này không dùng phương thức chuyển khoản';
+  END IF;
+
+  IF v_order.order_status <> 'pending_confirmation' THEN
+    RAISE EXCEPTION 'ORDER_CLOSED: Đơn hàng đã thay đổi trạng thái (%)', v_order.order_status;
+  END IF;
+
+  -- Already reported validly before expiry: return idempotently WITHOUT extending reconcile_due_at
+  IF v_order.payment_status = 'pending_reconciliation' OR v_order.transfer_report_count >= 1 THEN
+    RETURN jsonb_build_object(
+      'order_code', v_order.order_code,
+      'order_status', v_order.order_status,
+      'payment_status', v_order.payment_status,
+      'reconcile_due_at', v_order.reconcile_due_at,
+      'already_reported', TRUE,
+      'expired', FALSE
+    );
+  END IF;
+
+  IF v_order.payment_status <> 'unpaid' THEN
+    RETURN jsonb_build_object(
+      'order_code', v_order.order_code,
+      'order_status', v_order.order_status,
+      'payment_status', v_order.payment_status,
+      'already_reported', TRUE,
+      'expired', FALSE
+    );
+  END IF;
+
+  -- Evaluate real post-lock timestamp against 30-minute hold deadline
+  v_now := clock_timestamp();
+  IF v_order.hold_expires_at IS NOT NULL AND v_order.hold_expires_at <= v_now THEN
+    -- Atomically release held stock & coupon ONCE (no RAISE so release commits cleanly)
+    PERFORM public.internal_release_order_hold(
+      v_order.id,
+      'Tự động hủy do quá thời hạn 30 phút chưa báo chuyển khoản',
+      'release_expire',
+      NULL
+    );
+
+    -- Preserve late-transfer awareness for Owner per SPEC.md (Câu 2 / Tình huống 13)
+    INSERT INTO public.telegram_notifications (order_id, channel, event_type, dedupe_key, message_text)
+    VALUES (
+      v_order.id,
+      'owner',
+      'late_transfer_reported',
+      v_order.order_code || ':late_transfer_reported',
+      '[CẢNH BÁO BÁO CHUYỂN KHOẢN SAU KHI HẾT HẠN 30P]' || E'\n' ||
+      'Mã đơn (đã hủy tự động): ' || v_order.order_code || E'\n' ||
+      'Khách: ' || v_order.customer_name || ' (' || public.mask_phone_vn(v_order.customer_phone) || ')' || E'\n' ||
+      'Số tiền đơn cũ: ' || public.format_vnd(v_order.total_vnd) || E'\n' ||
+      'Tồn kho đã được giải phóng. Nếu sao kê ngân hàng có tiền thật từ khách, vui lòng kiểm tra tồn kho để tạo đơn mới liên kết mã đơn cũ hoặc hoàn tiền 100%.'
+    ) ON CONFLICT (dedupe_key) DO NOTHING;
+
+    RETURN jsonb_build_object(
+      'order_code', v_order.order_code,
+      'order_status', 'cancelled',
+      'payment_status', 'unpaid',
+      'already_reported', FALSE,
+      'expired', TRUE
+    );
+  END IF;
+
+  SELECT * INTO v_customer FROM public.customers WHERE phone_normalized = v_order.customer_phone;
+  IF v_customer.hold_restricted = TRUE THEN
+    v_reconcile_due := COALESCE(v_order.hold_expires_at, v_now + INTERVAL '30 minutes');
+  ELSE
+    v_reconcile_due := v_now + INTERVAL '24 hours';
+  END IF;
+
+  UPDATE public.orders
+  SET payment_status = 'pending_reconciliation',
+      transfer_reported_at = v_now,
+      transfer_report_count = transfer_report_count + 1,
+      reconcile_due_at = v_reconcile_due,
+      updated_at = v_now
+  WHERE id = v_order.id;
+
+  INSERT INTO public.telegram_notifications (order_id, channel, event_type, dedupe_key, message_text)
+  VALUES (
+    v_order.id,
+    'owner',
+    'transfer_reported',
+    v_order.order_code || ':transfer_reported',
+    '[KHÁCH BÁO ĐÃ CHUYỂN KHOẢN — CHỜ ĐỐI SOÁT]' || E'\n' ||
+    'Mã đơn: ' || v_order.order_code || E'\n' ||
+    'Khách: ' || v_order.customer_name || ' (' || public.mask_phone_vn(v_order.customer_phone) || ')' || E'\n' ||
+    'Số tiền cần đối soát: ' || public.format_vnd(v_order.total_vnd) || E'\n' ||
+    'Vui lòng kiểm tra biến động số dư ngân hàng rồi duyệt 1 chạm trên /admin.'
+  ) ON CONFLICT (dedupe_key) DO NOTHING;
+
+  RETURN jsonb_build_object(
+    'order_code', v_order.order_code,
+    'order_status', 'pending_confirmation',
+    'payment_status', 'pending_reconciliation',
+    'reconcile_due_at', v_reconcile_due,
+    'already_reported', FALSE,
+    'expired', FALSE
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.internal_release_order_hold(UUID, TEXT, TEXT, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.internal_release_order_hold(UUID, TEXT, TEXT, UUID) TO service_role;
+
+REVOKE ALL ON FUNCTION public.release_expired_orders(UUID[]) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.release_expired_orders(UUID[]) TO service_role;
+
+REVOKE ALL ON FUNCTION public.report_bank_transfer(TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.report_bank_transfer(TEXT) TO service_role;
