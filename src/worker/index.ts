@@ -13,6 +13,20 @@ type AppVariables = {
 
 const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
+function isMaintenanceActive(env: Env): boolean {
+  return env.MAINTENANCE_MODE === '1' || env.MAINTENANCE_ISOLATE_REPORT_TRANSFER === '1';
+}
+
+const MAINTENANCE_MESSAGE =
+  'Hệ thống đang bảo trì ngắn để nâng cấp đối soát đơn hàng. Vui lòng thử lại sau 2 phút hoặc nhắn trực tiếp shop kèm mã đơn và ảnh biên lai để được ghi nhận đúng thời điểm.';
+
+async function rejectDuringMaintenance(c: Context<{ Bindings: Env; Variables: AppVariables }>, next: () => Promise<void>) {
+  if (isMaintenanceActive(c.env)) {
+    return c.json({ error: MAINTENANCE_MESSAGE, code: 'SERVICE_MAINTENANCE' }, 503);
+  }
+  await next();
+}
+
 function getBearerToken(c: Context<{ Bindings: Env; Variables: AppVariables }>): string {
   const header = c.req.header('Authorization') || '';
   return header.startsWith('Bearer ') ? header.slice(7).trim() : '';
@@ -213,7 +227,7 @@ app.post('/api/coupons/preview', async (c) => {
 });
 
 // Create order (atomic PostgreSQL RPC + Idempotency + Lazy Release + Server Pricing + Outbox)
-app.post('/api/orders', async (c) => {
+app.post('/api/orders', rejectDuringMaintenance, async (c) => {
   const ip = c.req.header('CF-Connecting-IP') || 'unknown';
   if (!checkRateLimit(`order:${ip}`, 15, 60_000)) {
     return c.json({ error: 'Bạn đang gửi quá nhiều yêu cầu đặt hàng. Vui lòng chờ một lát rồi thử lại.' }, 429);
@@ -411,18 +425,8 @@ app.get('/api/orders/lookup/:token', async (c) => {
 });
 
 // Customer clicks "Tôi đã chuyển khoản" (Expand-Contract: calls report_bank_transfer_v2 with safe fallback on Old DB)
-app.post('/api/orders/lookup/:token/report-transfer', async (c) => {
-  if (c.env.MAINTENANCE_ISOLATE_REPORT_TRANSFER === '1') {
-    return c.json(
-      {
-        error:
-          'Hệ thống đang bảo trì ngắn để nâng cấp đối soát chuyển khoản. Vui lòng thử lại sau 2 phút hoặc nhắn trực tiếp shop kèm mã đơn và ảnh biên lai để được ghi nhận đúng thời điểm.',
-        code: 'SERVICE_MAINTENANCE',
-      },
-      503,
-    );
-  }
-  const token = c.req.param('token').trim();
+app.post('/api/orders/lookup/:token/report-transfer', rejectDuringMaintenance, async (c) => {
+  const token = (c.req.param('token') || '').trim();
   if (!/^[a-f0-9]{24,64}$/i.test(token)) {
     return c.json({ error: 'Mã tra cứu đơn hàng không hợp lệ.' }, 404);
   }
@@ -521,7 +525,7 @@ app.post('/api/orders/lookup/:token/report-transfer', async (c) => {
     return c.json(result);
   } catch (err) {
     const mapped = mapPgError(err instanceof Error ? err.message : '');
-    return c.json({ error: mapped.message, code: mapped.code }, mapped.status as 400 | 409);
+    return c.json({ error: mapped.message, code: mapped.code }, mapped.status as 400 | 409 | 503);
   }
 });
 
@@ -570,7 +574,7 @@ app.get('/api/packer/orders', requireStaff, async (c) => {
   }
 });
 
-app.post('/api/packer/orders/:id/ship', requireStaff, async (c) => {
+app.post('/api/packer/orders/:id/ship', rejectDuringMaintenance, requireStaff, async (c) => {
   try {
     const orderId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as { tracking_code?: string };
@@ -637,7 +641,7 @@ app.get('/api/admin/orders', requireOwner, async (c) => {
   }
 });
 
-app.post('/api/admin/orders/:id/payment', requireOwner, async (c) => {
+app.post('/api/admin/orders/:id/payment', rejectDuringMaintenance, requireOwner, async (c) => {
   try {
     const orderId = c.req.param('id');
     const body = (await c.req.json()) as { actual_vnd: number; bank_tx_ref?: string; note?: string; auto_confirm?: boolean };
@@ -658,7 +662,7 @@ app.post('/api/admin/orders/:id/payment', requireOwner, async (c) => {
   }
 });
 
-app.post('/api/admin/orders/:id/confirm-cod', requireOwner, async (c) => {
+app.post('/api/admin/orders/:id/confirm-cod', rejectDuringMaintenance, requireOwner, async (c) => {
   try {
     const orderId = c.req.param('id');
     const db = new SupabaseClient(c.env);
@@ -674,7 +678,7 @@ app.post('/api/admin/orders/:id/confirm-cod', requireOwner, async (c) => {
   }
 });
 
-app.post('/api/admin/orders/:id/complete', requireOwner, async (c) => {
+app.post('/api/admin/orders/:id/complete', rejectDuringMaintenance, requireOwner, async (c) => {
   try {
     const orderId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as { cod_collected_vnd?: number; note?: string };
@@ -692,7 +696,7 @@ app.post('/api/admin/orders/:id/complete', requireOwner, async (c) => {
   }
 });
 
-app.post('/api/admin/orders/:id/cancel', requireOwner, async (c) => {
+app.post('/api/admin/orders/:id/cancel', rejectDuringMaintenance, requireOwner, async (c) => {
   try {
     const orderId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as { reason?: string; mark_fake_transfer?: boolean };
@@ -710,7 +714,7 @@ app.post('/api/admin/orders/:id/cancel', requireOwner, async (c) => {
   }
 });
 
-app.post('/api/admin/orders/:id/failed-return', requireOwner, async (c) => {
+app.post('/api/admin/orders/:id/failed-return', rejectDuringMaintenance, requireOwner, async (c) => {
   try {
     const orderId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as { reason?: string };
@@ -727,7 +731,7 @@ app.post('/api/admin/orders/:id/failed-return', requireOwner, async (c) => {
   }
 });
 
-app.post('/api/admin/order-items/:itemId/inspect-return', requireOwner, async (c) => {
+app.post('/api/admin/order-items/:itemId/inspect-return', rejectDuringMaintenance, requireOwner, async (c) => {
   try {
     const itemId = c.req.param('itemId');
     const body = (await c.req.json()) as { qty: number; condition: 'resellable' | 'damaged'; note?: string };
@@ -746,7 +750,7 @@ app.post('/api/admin/order-items/:itemId/inspect-return', requireOwner, async (c
   }
 });
 
-app.post('/api/admin/orders/:id/refund', requireOwner, async (c) => {
+app.post('/api/admin/orders/:id/refund', rejectDuringMaintenance, requireOwner, async (c) => {
   try {
     const orderId = c.req.param('id');
     const body = (await c.req.json()) as {
@@ -1166,7 +1170,7 @@ app.post('/api/admin/telegram-logs/:id/retry', requireOwner, async (c) => {
 });
 
 // Maintenance endpoint for Cron / Owner manual trigger (also runs in scheduled())
-app.post('/api/admin/maintenance/run', requireOwner, async (c) => {
+app.post('/api/admin/maintenance/run', rejectDuringMaintenance, requireOwner, async (c) => {
   const db = new SupabaseClient(c.env);
   const [released, overdue, telegram] = await Promise.all([
     db.rpc<number>('release_expired_orders', { p_variant_ids: null }),
@@ -1184,6 +1188,9 @@ app.all('*', async (c) => {
 export default {
   fetch: app.fetch,
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    if (isMaintenanceActive(env)) {
+      return;
+    }
     const db = new SupabaseClient(env);
     ctx.waitUntil(
       (async () => {

@@ -1,12 +1,20 @@
 -- 0006_fix_qa01_hold_expiry.sql
--- Expand-Contract Fix for QA-01:
--- 1. Hardens internal_release_order_hold & release_expired_orders with post-lock FOR UPDATE re-verification.
--- 2. Adds versioned RPC public.report_bank_transfer_v2(TEXT) for New Worker (atomic release + late_transfer_reported alert
---    both before and after Cron/lazy-release).
--- 3. Keeps public.report_bank_transfer(TEXT) (v1) strictly backward-compatible for Old Worker:
---    raises ORDER_CANCELLED (HTTP 409 on Old Worker — NEVER misleading HTTP 200, NEVER extends hold to 24h).
+-- Expand-Contract Fix for QA-01, Telegram Retry (MAJOR 03), Transition Safety (BLOCKER 01), and Safe Rollback (BLOCKER 02):
+-- 1. Acquires ACCESS EXCLUSIVE lock on public.orders inside BEGIN/COMMIT to drain all in-flight transactions
+--    before replacing RPCs.
+-- 2. Adds store_settings.maintenance_freeze_writes (DB-level write-freeze independent of Worker version).
+-- 3. Hardens internal_release_order_hold & release_expired_orders with post-lock FOR UPDATE re-verification.
+-- 4. Adds report_bank_transfer_v2(TEXT) and delegates report_bank_transfer(TEXT) (V1) directly to V2
+--    WITHOUT raising an exception after commit-worthy work (never rolls back stock release, coupon restore, or late alert).
+-- 5. Hardens Telegram Outbox with telegram_message_id, 'uncertain' status, and stale-processing recovery to 'uncertain'.
 
 BEGIN;
+
+SET LOCAL lock_timeout = '15s';
+LOCK TABLE public.orders IN ACCESS EXCLUSIVE MODE;
+
+ALTER TABLE public.store_settings
+  ADD COLUMN IF NOT EXISTS maintenance_freeze_writes BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE OR REPLACE FUNCTION public.internal_release_order_hold(
   p_order_id UUID,
@@ -24,6 +32,13 @@ DECLARE
   v_item RECORD;
   v_var public.product_variants%ROWTYPE;
 BEGIN
+  IF COALESCE((SELECT maintenance_freeze_writes FROM public.store_settings WHERE id = 1), FALSE) THEN
+    IF p_change_type = 'release_expire' THEN
+      RETURN FALSE;
+    END IF;
+    RAISE EXCEPTION 'SERVICE_MAINTENANCE: Hệ thống đang bảo trì ngắn để nâng cấp đối soát đơn hàng. Vui lòng thử lại sau 2 phút.';
+  END IF;
+
   SELECT * INTO v_order
   FROM public.orders
   WHERE id = p_order_id
@@ -43,6 +58,9 @@ BEGIN
 
   -- Race-condition guard under FOR UPDATE lock for automatic expiration
   IF p_change_type = 'release_expire' THEN
+    IF COALESCE((SELECT maintenance_freeze_writes FROM public.store_settings WHERE id = 1), FALSE) THEN
+      RETURN FALSE;
+    END IF;
     IF v_order.order_status <> 'pending_confirmation'
        OR v_order.payment_method <> 'vietqr'
        OR v_order.payment_status <> 'unpaid'
@@ -121,6 +139,10 @@ DECLARE
   v_count INTEGER := 0;
   v_released BOOLEAN;
 BEGIN
+  IF COALESCE((SELECT maintenance_freeze_writes FROM public.store_settings WHERE id = 1), FALSE) THEN
+    RETURN 0;
+  END IF;
+
   FOR v_rec IN
     SELECT o.id
     FROM public.orders o
@@ -167,6 +189,10 @@ DECLARE
   v_reconcile_due TIMESTAMPTZ;
   v_now TIMESTAMPTZ;
 BEGIN
+  IF COALESCE((SELECT maintenance_freeze_writes FROM public.store_settings WHERE id = 1), FALSE) THEN
+    RAISE EXCEPTION 'SERVICE_MAINTENANCE: Hệ thống đang bảo trì ngắn để nâng cấp đối soát chuyển khoản. Vui lòng thử lại sau 2 phút hoặc nhắn trực tiếp shop kèm mã đơn và ảnh biên lai để được ghi nhận đúng thời điểm.';
+  END IF;
+
   SELECT * INTO v_order
   FROM public.orders
   WHERE lookup_token = p_lookup_token
@@ -307,24 +333,18 @@ BEGIN
 END;
 $$;
 
--- V1 RPC (backward-compatible contract for Old Worker / rollback safety):
--- Never returns misleading HTTP 200 on expired orders and never allows 24h extension after expiry.
--- Raises ORDER_CANCELLED (which Old Worker's mapPgError maps directly to HTTP 409!).
+-- V1 RPC delegates directly to V2 without throwing an exception after state mutations,
+-- ensuring cancelled status, stock release, coupon restore, and late_transfer_reported alert are NEVER rolled back.
+-- During any emergency rollback to a legacy Worker, set store_settings.maintenance_freeze_writes = TRUE
+-- to block V1 at the DB layer before any mutation occurs.
 CREATE OR REPLACE FUNCTION public.report_bank_transfer(p_lookup_token TEXT)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
-DECLARE
-  v_res JSONB;
 BEGIN
-  v_res := public.report_bank_transfer_v2(p_lookup_token);
-  IF COALESCE((v_res->>'expired')::BOOLEAN, FALSE) = TRUE THEN
-    RAISE EXCEPTION 'ORDER_CANCELLED: Thời hạn giữ hàng 30 phút đã kết thúc. Vui lòng liên hệ LINH STUDIO kèm mã đơn % và ảnh biên lai để được hỗ trợ.',
-      COALESCE(v_res->>'order_code', '');
-  END IF;
-  RETURN v_res;
+  RETURN public.report_bank_transfer_v2(p_lookup_token);
 END;
 $$;
 

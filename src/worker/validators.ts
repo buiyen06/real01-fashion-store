@@ -44,6 +44,12 @@ export function checkRateLimit(key: string, maxRequests: number, windowMs: numbe
 }
 
 export function mapPgError(rawMessage: string): { status: number; code: string; message: string; data?: Record<string, unknown> } {
+  if (rawMessage.includes('SERVICE_MAINTENANCE')) {
+    const detail =
+      rawMessage.split('SERVICE_MAINTENANCE:')[1]?.trim() ||
+      'Hệ thống đang bảo trì ngắn để nâng cấp đối soát đơn hàng. Vui lòng thử lại sau 2 phút hoặc nhắn trực tiếp shop kèm mã đơn và ảnh biên lai để được ghi nhận đúng thời điểm.';
+    return { status: 503, code: 'SERVICE_MAINTENANCE', message: detail };
+  }
   if (rawMessage.includes('IDEMPOTENCY_CONFLICT')) {
     return { status: 409, code: 'IDEMPOTENCY_CONFLICT', message: 'Khóa yêu cầu đặt hàng bị trùng với nội dung đơn khác. Vui lòng tải lại trang và thử lại.' };
   }
