@@ -1,0 +1,65 @@
+# BÁO CÁO TỰ KIỂM ĐỊNH THỰC NGHIỆM BƯỚC 2 — LINH STUDIO
+
+## 1. Thông tin chung & Môi trường kiểm thử
+
+- **Dự án:** Website thương mại điện tử thời trang nữ **LINH STUDIO** (`real01-fashion-store`)
+- **Ngày kiểm thử:** 20/12/2026 (giờ Việt Nam, `Asia/Ho_Chi_Minh`)
+- **Môi trường Production đã triển khai:**
+  - Website cửa hàng: `https://linh-studio.auraclinic-buiyen06.workers.dev/`
+  - Trang quản trị: `https://linh-studio.auraclinic-buiyen06.workers.dev/admin`
+  - Cơ sở dữ liệu: Supabase Free (Project `fdojlngarziihzmzpkti` thuộc Organization `LINH STUDIO`, PostgreSQL 17, tách biệt hoàn toàn với dự án AuraClinic)
+  - Hạ tầng Worker: Cloudflare Workers Free (`linh-studio`, Cron Trigger `*/5 * * * *`)
+- **Ghi chú về tên miền `*.workers.dev`:** Cloudflare Workers chỉ cấp 1 subdomain `*.workers.dev` dùng chung cho toàn tài khoản (`auraclinic-buiyen06.workers.dev`). Để không làm hỏng các dự án cũ (AuraClinic / Phase 5) và không phát sinh chi phí mua tên miền riêng, dự án giữ nguyên đường dẫn `linh-studio.auraclinic-buiyen06.workers.dev`.
+- **Bộ kiểm thử thực thi:** `node tests/api.test.mjs` (gọi trực tiếp API production & Supabase thật) + kiểm thử trình duyệt thật ở khung nhìn di động `390×844`.
+- **Bảo mật dữ liệu kiểm thử:** Toàn bộ giao dịch dùng dữ liệu mẫu tổng hợp, không chuyển khoản thật, không lưu mật khẩu hay khóa bí mật trong tài liệu này.
+
+---
+
+## 2. Kết quả 6 kịch bản bắt buộc của Mentor
+
+| Mã | Kịch bản kiểm thử | Dữ liệu đầu vào | Kết quả mong đợi | Kết quả thực tế & Bằng chứng | Trạng thái |
+|---|---|---|---|---|---|
+| **M1** | 2 yêu cầu đặt đồng thời biến thể tồn khả dụng = 1 | Gửi song song (`Promise.all`) 2 yêu cầu `POST /api/orders` cho biến thể `LS-VD01-DEN-M` (Đầm Midi Lụa Cổ Vuông — Đen, Size M, `available_stock = 1`) | Chỉ 1 đơn thành công (`201`), 1 đơn báo hết hàng (`409 OUT_OF_STOCK`), `available_stock = 0`, không âm kho | `success=1, out_of_stock=1, available_after=0` (đã xác minh trực tiếp bằng truy vấn bảng `product_variants`) | **PASS** |
+| **M2** | Đặt trùng cùng `idempotency_key` & từ chối dùng lại khóa cho payload khác | Gửi 2 lần liên tiếp cùng `idempotency_key` + cùng payload (`LS-CV01-DEN-S`), sau đó gửi lần 3 cùng khóa nhưng đổi tên khách | Lần 1 `201`, lần 2 `200` trả đúng `order_id` cũ (`idempotent_replay=true`), lần 3 bị chặn `409 IDEMPOTENCY_CONFLICT` | `first=201, replay=200(sameId=true), conflict=409` | **PASS** |
+| **M3** | Nhân viên đóng gói gọi thẳng API doanh thu, khách hàng, đơn quản trị & Supabase REST trực tiếp | Dùng JWT thật của tài khoản `packer.sandbox@linhstudio.vn` gọi `/api/admin/reports`, `/api/admin/customers`, `/api/admin/orders`, gọi thẳng Supabase `/rest/v1/orders`, `/rest/v1/customers` và `/api/packer/orders` | Mọi endpoint quản trị trả `403`; Supabase REST trực tiếp trả `0` dòng (RLS chặn); `/api/packer/orders` không chứa bất kỳ cột giá/tiền nào | `reports=403, customers=403, adminOrders=403, directOrdersRows=0, directCustRows=0, leaksPrice=false` | **PASS** |
+| **M4** | Đơn VietQR bỏ dở hết hạn tự hoàn kho & hoàn lượt mã giảm giá đúng 1 lần | Tạo đơn VietQR có mã `CHAOQUYKHACH` cho `LS-VD01-DEN-S`, lùi `hold_expires_at` về quá khứ 1 phút, kích hoạt tác vụ giải phóng 2 lần liên tiếp | Đơn chuyển `cancelled`, `stock_released=true`, `coupon_restored=true`, lượt dùng mã quay về số cũ, lần chạy thứ 2 trả `released_orders=0` | `status=cancelled, couponBefore=0/after=0, rel1=1, rel2=0`, tồn đang giữ quay về nguyên trạng | **PASS** |
+| **M5** | Kiểm tra hiển thị Mobile `390×844` (Cửa hàng `/` + `/admin` Chủ shop & Nhân viên) | Mở trình duyệt thật ở khung nhìn `390×844`, kiểm tra cuộn ngang, 12 sản phẩm, 14 ảnh, Bảng Size, khóa hết hàng (`Kem / L`), cảnh báo còn 1 (`Đen / M`), và 2 vai trò `/admin` | 0 lỗi console, 0 ảnh vỡ, 0 tràn ngang, hiển thị đủ 12 sản phẩm, Nhân viên đóng gói không thấy giá/doanh thu | `console_errors=0`, `12/12` sản phẩm, `14/14` ảnh HTTP 200, `0px` tràn ngang trên `/`, `/admin` Chủ shop (tab Báo cáo & CSV) và `/admin` Nhân viên đóng gói | **PASS** |
+| **M6** | Thông báo Telegram bắn thật sang 2 kênh (Chủ shop vs Nhân viên ẩn giá, che SĐT) | Tạo đơn mới + duyệt đóng gói để Outbox `telegram_notifications` đẩy tin thật tới Telegram Bot API | Cả 2 kênh nhận tin thật trên Telegram; kênh Nhân viên không có giá và che SĐT `090***1234` | **Chưa chạy gửi thật tới Telegram** do chưa nạp `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_CHAT_ID`, `TELEGRAM_PACKER_CHAT_ID` vào Cloudflare Workers Secrets. (Phần lưu Outbox trong cùng transaction và xử lý khi thiếu cấu hình không làm mất đơn đã hoạt động thật) | **BLOCKED** |
+
+---
+
+## 3. Kết quả kiểm thử nghiệp vụ bổ sung (Nhóm B)
+
+| Mã | Kịch bản kiểm thử | Kết quả thực tế | Trạng thái |
+|---|---|---|---|
+| **B1** | Mốc phí vận chuyển `498.000đ` (+30.000đ) vs `499.000đ` (0đ) | `498k -> ship=30000`, `499k -> ship=0` | **PASS** |
+| **B2** | Mã khách quen `KHACHQUEN10` chặn SĐT mới & chấp nhận SĐT mẫu `0900000001` | `newStatus=400`, `returningStatus=200`, `discount=58000` | **PASS** |
+| **B3** | Giỏ hàng nhiều món có 1 món hết hàng (`LS-VD01-KEM-L`, tồn = 0) | `status=409`, `reservedBefore=0, reservedAfter=0` (rollback trọn giỏ) | **PASS** |
+| **B4** | Chủ shop kiểm kê tồn vật lý thấp hơn tồn đang giữ | `status=400, code=STOCK_BELOW_RESERVED` | **PASS** |
+| **B5** | Thanh toán một phần + Chặn trùng mã giao dịch NH + Chặn hoàn tiền vượt thực nhận | `partial=partial_paid`, `dupRefStatus=409`, `overRefundStatus=400` | **PASS** |
+| **B6** | Phát hiện đổi giá lúc đặt + Chặn `/admin` chưa đăng nhập + Chặn tra cứu bằng mã đơn tuần tự | `priceWarn=409(PRICE_CHANGED)`, `unauth=401`, `badLookup=404` | **PASS** |
+
+---
+
+## 4. Những lỗi đã phát hiện trong quá trình triển khai và đã sửa
+
+1. **Lỗi thiếu quyền `GRANT` cho `service_role` và `authenticated` trên PostgreSQL 17:** Khi chạy migration qua Supabase CLI, các bảng mới trong schema `public` chưa tự cấp quyền cho `service_role`/`authenticated`, gây lỗi `42501 permission denied` ở `/api/storefront`. Đã bổ sung [0005_grants.sql](supabase/migrations/0005_grants.sql), áp dụng lên database thật và xác minh `/api/storefront` trả đủ 4 danh mục, 12 sản phẩm, 72 biến thể.
+
+---
+
+## 5. Giới hạn V1 và các hạng mục còn chặn nghiệm thu
+
+- **Giới hạn đã chốt trong phạm vi V1:**
+  - Chưa hỗ trợ phân bổ 1 giao dịch ngân hàng gộp cho nhiều đơn.
+  - Chưa tự động tính ngược lại toàn bộ khuyến mãi khi trả lẻ sản phẩm (Chủ shop nhập số tiền hoàn tay + ghi chú, hệ thống chặn `<= tổng thực nhận`).
+  - Nhận diện khách quay lại theo SĐT có đơn `Hoàn thành` (không thu phí OTP SMS).
+  - Tên miền sử dụng subdomain `auraclinic-buiyen06.workers.dev` hiện có của tài khoản Cloudflare Free để không ảnh hưởng các dự án trước.
+- **2 hạng mục còn `BLOCKED` cần người dùng hoàn tất trước khi chốt `READY TO SUBMIT`:**
+  1. Nạp 3 biến bí mật Telegram thật (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_CHAT_ID`, `TELEGRAM_PACKER_CHAT_ID`) qua `npx wrangler secret put` rồi chạy lại xác minh **M6**.
+  2. Quay và tải **Video Demo 2–4 phút** lên thư mục Google Drive sau khi Telegram 2 kênh đã bắn tin thật.
+
+---
+
+## 6. Kết luận nghiệm thu hiện tại
+
+**NOT READY TO SUBMIT** (10/10 bài kiểm thử API/DB + 9/9 bài kiểm thử Mobile `390×844` đã **PASS** trên production thật; chỉ còn **M6 — Telegram thật 2 kênh** và **Video Demo** đang ở trạng thái **BLOCKED** chờ cấu hình Telegram Secrets).
