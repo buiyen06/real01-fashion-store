@@ -3,6 +3,14 @@ export function formatVnd(amount: number | string | null | undefined): string {
   return `${Math.round(num).toLocaleString('vi-VN')}đ`;
 }
 
+export function toDisplayImageUrl(url: string | null | undefined): string {
+  if (!url) return '';
+  if (url.startsWith('/images/') && url.endsWith('.jpg')) {
+    return `${url.slice(0, -4)}.webp`;
+  }
+  return url;
+}
+
 export function formatVnDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
   try {

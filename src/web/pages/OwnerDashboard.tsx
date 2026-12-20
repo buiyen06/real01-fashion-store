@@ -29,6 +29,7 @@ import {
   orderStatusBadgeClass,
   PAYMENT_STATUS_LABELS,
   paymentStatusBadgeClass,
+  toDisplayImageUrl,
 } from '../lib/format';
 
 interface OrderItemRow {
@@ -940,7 +941,7 @@ export function OwnerDashboard({ user, onLogout }: { user: StaffProfile; onLogou
 
             <div className="space-y-3">
               {products.map((p) => {
-                const thumb = p.images.find((i) => i.is_primary)?.image_url || p.images[0]?.image_url || '';
+                const thumb = toDisplayImageUrl(p.images.find((i) => i.is_primary)?.image_url || p.images[0]?.image_url || '');
                 const lowCount = p.variants.filter((v) => v.available_stock <= 1).length;
                 return (
                 <article key={p.id} className="border border-[#E7E2DA] bg-white p-4 space-y-3">
