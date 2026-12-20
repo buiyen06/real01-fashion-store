@@ -6,6 +6,7 @@ dist/
 .env.*
 !.env.example
 .company/
+supabase/.temp/
 *.log
 .DS_Store
 Thumbs.db
