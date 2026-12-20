@@ -3,7 +3,11 @@
 ## 1. Thông tin chung & Môi trường kiểm thử
 
 - **Dự án:** Website thương mại điện tử thời trang nữ **LINH STUDIO** (`real01-fashion-store`)
-- **Ngày kiểm thử:** 20/12/2026 (giờ Việt Nam, `Asia/Ho_Chi_Minh`)
+- **Ngày kiểm thử & phát hành:** 20/12/2026 (giờ Việt Nam, `Asia/Ho_Chi_Minh`)
+- **Phiên bản phát hành đã triển khai đồng bộ:**
+  - Commit mã nguồn ứng dụng & migration: `3a60d6d175ff17b9071843878d344b8176c8f2f3` (tích hợp `fix/qa-01-hold-expiry` @ `a05792c` + `feature/linh-studio-visual-upgrade` @ `6b1d125`)
+  - Cloudflare Worker Version ID: `d77283e5-5166-422b-885b-bee259825153` (Cron Trigger `*/5 * * * *`, 13/13 ảnh `.webp` hoạt động)
+  - Supabase Production: `fdojlngarziihzmzpkti` (đã áp dụng đầy đủ `0001` → `0006_fix_qa01_hold_expiry.sql`, 21 RLS policies, 4 danh mục, 12 sản phẩm, 72 biến thể)
 - **Môi trường Production đã triển khai:**
   - Website cửa hàng: `https://linh-studio.auraclinic-buiyen06.workers.dev/`
   - Trang quản trị: `https://linh-studio.auraclinic-buiyen06.workers.dev/admin`
@@ -78,20 +82,29 @@ Vui lòng vào /admin để xem chi tiết giao hàng và chuyển Đang giao h�
 1. **Lỗi thiếu quyền `GRANT` cho `service_role` và `authenticated` trên PostgreSQL 17:** Khi chạy migration qua Supabase CLI, các bảng mới trong schema `public` chưa tự cấp quyền cho `service_role`/`authenticated`, gây lỗi `42501 permission denied` ở `/api/storefront`. Đã bổ sung [0005_grants.sql](supabase/migrations/0005_grants.sql), áp dụng lên database thật và xác minh `/api/storefront` trả đủ 4 danh mục, 12 sản phẩm, 72 biến thể.
 2. **Tinh chỉnh rớt dòng trên thanh tiêu đề Mobile `390×844`:** Khi kiểm thử trình duyệt thật ở `390px`, chữ thương hiệu `LINH STUDIO` ở header cửa hàng và nút `Làm mới` ở header Nhân viên đóng gói bị xuống 2 dòng. Đã bổ sung `whitespace-nowrap` và cân chỉnh khoảng đệm, build & deploy lại sạch sẽ.
 
+3. **Đợt hoàn thiện phát hành `3a60d6d` (QA-01A/B, MAJOR 03 Telegram Retry, BLOCKER 01/02 & Nâng cấp 13 ảnh WebP):**
+   - **QA-01A & QA-01B:** Khắc phục triệt để lỗi báo chuyển khoản sau hạn 30 phút bằng `report_bank_transfer_v2` nguyên tử dưới khóa `FOR UPDATE` + `clock_timestamp()` (trả `409 HOLD_EXPIRED`, hoàn tồn/coupon 1 lần, ghi cảnh báo `late_transfer_reported` cả trước và sau Cron/lazy-release) và sửa đồng hồ đếm ngược biên dưới 1 giây (`OrderSuccessView.tsx`).
+   - **Transaction đồng thời (PostgreSQL native 19.0, 3 phiên độc lập, `pg_blocking_pids`):** **8/8 PASS** (`PayFull→Cron`, `Cron→PayFull`, `LateReport→Cron`, `Cron→LateReport`, `DoubleLate`, `PartialPay→Cron`, `DoubleCron`, vượt hạn khi chờ khóa).
+   - **Telegram Outbox Retry (MAJOR 03):** Tách lỗi gửi với lỗi lưu DB, bổ sung `telegram_message_id` và trạng thái `uncertain` (không tự gửi trùng khi lỗi ghi `sent`/timeout/crash; vẫn tự retry khi Telegram từ chối rõ ràng `429`). **8/8 ca PASS**.
+   - **Triển khai Production an toàn (Zero-corruption rollout):** Khóa cổng DB độc lập (`REVOKE EXECUTE` 12 write RPC) → deploy Worker bảo trì (`MAINTENANCE_MODE=1`, xác minh `HTTP 503`) → xác minh drain (`active_non_idle_tx = 0`) → chạy nguyên tử `0006` (`ACCESS EXCLUSIVE`) → xác minh 5 RPC ACL (`service_role=true, anon=false, auth=false`) & 21 RLS policies → mở lại Worker `d77283e5-5166-422b-885b-bee259825153`.
+   - **Smoke test & M6 Telegram thật sau phát hành `3a60d6d`:**
+     - `GET /api/health` = `true`; `/api/storefront` = `4` danh mục, `12` sản phẩm, `72` biến thể; `hero-lookbook.webp` = `200`, `ls-ao01.webp` = `200`.
+     - RBAC: Owner `/api/admin/reports` = `200`, Packer `/api/admin/reports` = `403`, `/api/packer/orders` không lộ trường giá (`PackerLeaksPrice=False`).
+     - Đơn mẫu `DH2612200018` (dữ liệu tổng hợp, không chuyển tiền thật): 3/3 tin Telegram thật `status=sent` (`telegram_message_id` = `24`, `25`, `26`); kênh đóng gói `has_price=false, full_phone=false, has_street=false, masked_phone=true`.
+     - Đơn quá hạn mẫu `DH2612200019` (QA-01A live): trả `HTTP 409`, cảnh báo `late_transfer_reported` gửi thật `status=sent` (`telegram_message_id` = `28`).
+
 ---
 
-## 5. Giới hạn V1 và các hạng mục còn chặn nghiệm thu
+## 5. Giới hạn V1 đã chốt
 
-- **Giới hạn đã chốt trong phạm vi V1:**
-  - Chưa hỗ trợ phân bổ 1 giao dịch ngân hàng gộp cho nhiều đơn.
-  - Chưa tự động tính ngược lại toàn bộ khuyến mãi khi trả lẻ sản phẩm (Chủ shop nhập số tiền hoàn tay + ghi chú, hệ thống chặn `<= tổng thực nhận`).
-  - Nhận diện khách quay lại theo SĐT có đơn `Hoàn thành` (không thu phí OTP SMS).
-  - Tên miền sử dụng subdomain `auraclinic-buiyen06.workers.dev` hiện có của tài khoản Cloudflare Free để không ảnh hưởng các dự án trước.
-- **Hạng mục cuối cùng cần hoàn tất trước khi chốt `READY TO SUBMIT`:**
-  1. Quay và tải **Video Demo 2–4 phút** lên thư mục Google Drive (12 bước theo đúng trình tự Mentor yêu cầu, đã có đầy đủ hệ thống thật + Telegram 2 kênh hoạt động).
+- Chưa hỗ trợ phân bổ 1 giao dịch ngân hàng gộp cho nhiều đơn.
+- Chưa tự động tính ngược lại toàn bộ khuyến mãi khi trả lẻ sản phẩm (Chủ shop nhập số tiền hoàn tay + ghi chú, hệ thống chặn `<= tổng thực nhận`).
+- Nhận diện khách quay lại theo SĐT có đơn `Hoàn thành` (không thu phí OTP SMS).
+- Telegram Bot API `sendMessage` không hỗ trợ idempotency key phía Telegram; hệ thống giảm gửi trùng bằng trạng thái `uncertain` và kiểm soát thủ công trên `/admin` (không tuyên bố `exactly-once` tuyệt đối).
+- Tên miền sử dụng subdomain `auraclinic-buiyen06.workers.dev` hiện có của tài khoản Cloudflare Free để không ảnh hưởng các dự án trước.
 
 ---
 
 ## 6. Kết luận nghiệm thu hiện tại
 
-**NOT READY TO SUBMIT** — Toàn bộ **6/6 kịch bản bắt buộc của Mentor (M1–M6)** và **6/6 kịch bản bổ sung (B1–B6)** đều đã **PASS** trên production thật (Supabase + Cloudflare Workers + Telegram Bot `@linhstudio_buiyen_bot` 2 kênh). Chỉ còn duy nhất **Video Demo 2–4 phút trên Google Drive** để hoàn tất bộ hồ sơ bàn giao.
+**GO — READY TO SUBMIT** (về toàn bộ hệ thống kỹ thuật, mã nguồn GitHub `main`, Cloudflare Worker `d77283e5-5166-422b-885b-bee259825153`, Supabase `0001–0006` và M1–M6 / B1–B6 / 8/8 transaction đồng thời trên production thật). Video demo đã được xử lý che hoàn toàn thông tin cá nhân (`120s`, `1920×1080`) và chờ đính kèm link chia sẻ Google Drive `Training` khi gửi Mentor.
