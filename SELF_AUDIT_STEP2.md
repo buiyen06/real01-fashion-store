@@ -24,7 +24,7 @@
 | **M3** | Nhân viên đóng gói gọi thẳng API doanh thu, khách hàng, đơn quản trị & Supabase REST trực tiếp | Dùng JWT thật của tài khoản `packer.sandbox@linhstudio.vn` gọi `/api/admin/reports`, `/api/admin/customers`, `/api/admin/orders`, gọi thẳng Supabase `/rest/v1/orders`, `/rest/v1/customers` và `/api/packer/orders` | Mọi endpoint quản trị trả `403`; Supabase REST trực tiếp trả `0` dòng (RLS chặn); `/api/packer/orders` không chứa bất kỳ cột giá/tiền nào | `reports=403, customers=403, adminOrders=403, directOrdersRows=0, directCustRows=0, leaksPrice=false` | **PASS** |
 | **M4** | Đơn VietQR bỏ dở hết hạn tự hoàn kho & hoàn lượt mã giảm giá đúng 1 lần | Tạo đơn VietQR có mã `CHAOQUYKHACH` cho `LS-VD01-DEN-S`, lùi `hold_expires_at` về quá khứ 1 phút, kích hoạt tác vụ giải phóng 2 lần liên tiếp | Đơn chuyển `cancelled`, `stock_released=true`, `coupon_restored=true`, lượt dùng mã quay về số cũ, lần chạy thứ 2 trả `released_orders=0` | `status=cancelled, couponBefore=0/after=0, rel1=1, rel2=0`, tồn đang giữ quay về nguyên trạng | **PASS** |
 | **M5** | Kiểm tra hiển thị đa màn hình: Mobile `390×844`, Tablet `768×1024`, Desktop `1440×900` (Cửa hàng `/` + `/admin` Chủ shop & Nhân viên) | Mở trình duyệt thật ở cả 3 kích thước, kiểm tra tràn ngang, Hero Lookbook, 4 danh mục hình ảnh, 12 sản phẩm, 17 ảnh, Bảng Size, 4 thẻ KPI dữ liệu thật, tìm kiếm đơn, ảnh thu nhỏ sản phẩm, và tài khoản Nhân viên đóng gói | 0 lỗi console, 0 ảnh vỡ, 0 tràn ngang trên cả 3 kích thước; Nhân viên đóng gói không thấy giá/doanh thu | `console_errors=0`, `17/17` ảnh (Hero + 4 danh mục + 12 sản phẩm) tải sạch, `0px` tràn ngang trên Mobile `390×844`, Tablet `768×1024` (lưới 3 cột) và Desktop `1440×900` (lưới 4 cột); 4 KPI dữ liệu thật & tìm kiếm đơn hoạt động; Nhân viên đóng gói 0 giá/doanh thu | **PASS** |
-| **M6** | Thông báo Telegram bắn thật sang 2 kênh (Chủ shop vs Nhân viên ẩn giá, che SĐT) | Tạo đơn mới + duyệt đóng gói để Outbox `telegram_notifications` đẩy tin thật tới Telegram Bot API | Cả 2 kênh nhận tin thật trên Telegram; kênh Nhân viên không có giá và che SĐT `090***1234` | **Chưa chạy gửi thật tới Telegram** do chưa nạp `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_CHAT_ID`, `TELEGRAM_PACKER_CHAT_ID` vào Cloudflare Workers Secrets. (Phần lưu Outbox trong cùng transaction và xử lý khi thiếu cấu hình không làm mất đơn đã hoạt động thật) | **BLOCKED** |
+| **M6** | Thông báo Telegram bắn thật sang 2 kênh (Chủ shop vs Nhân viên ẩn giá, che SĐT) | Tạo đơn VietQR mẫu `DH2612200015` (420.000đ, SĐT mẫu `0901234567`, địa chỉ `Số 99 Đường Minh Họa, Quận Hoàn Kiếm, Hà Nội`) → bấm "Tôi đã chuyển khoản" → Chủ shop duyệt 1 chạm | Cả 2 nhóm Telegram (`LINH STUDIO - Chủ shop` và `LINH STUDIO - Đóng gói`) nhận tin thật (`status=sent`); kênh Nhân viên không có giá tiền, che SĐT `090***4567`, không hiện số nhà chi tiết | **3/3 sự kiện gửi thật thành công qua `@linhstudio_buiyen_bot`:**<br>- `order_created` (`owner`): `status=sent` (`2026-12-20T01:55:07Z`), `HasPrice=True`, `MaskedPhone=True`, `FullPhone=False`, `HouseAddr=False`<br>- `transfer_reported` (`owner`): `status=sent` (`2026-12-20T01:55:09Z`), `HasPrice=True`, `MaskedPhone=True`<br>- `order_confirmed_packing` (`packer`): `status=sent` (`2026-12-20T01:55:12Z`), **`HasPrice=False`**, **`FullPhone=False`**, **`MaskedPhone=True`**, **`HouseAddr=False`** | **PASS** |
 
 ---
 
@@ -55,12 +55,11 @@
   - Chưa tự động tính ngược lại toàn bộ khuyến mãi khi trả lẻ sản phẩm (Chủ shop nhập số tiền hoàn tay + ghi chú, hệ thống chặn `<= tổng thực nhận`).
   - Nhận diện khách quay lại theo SĐT có đơn `Hoàn thành` (không thu phí OTP SMS).
   - Tên miền sử dụng subdomain `auraclinic-buiyen06.workers.dev` hiện có của tài khoản Cloudflare Free để không ảnh hưởng các dự án trước.
-- **2 hạng mục còn `BLOCKED` cần người dùng hoàn tất trước khi chốt `READY TO SUBMIT`:**
-  1. Nạp 3 biến bí mật Telegram thật (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_CHAT_ID`, `TELEGRAM_PACKER_CHAT_ID`) qua `npx wrangler secret put` rồi chạy lại xác minh **M6**.
-  2. Quay và tải **Video Demo 2–4 phút** lên thư mục Google Drive sau khi Telegram 2 kênh đã bắn tin thật.
+- **Hạng mục cuối cùng cần hoàn tất trước khi chốt `READY TO SUBMIT`:**
+  1. Quay và tải **Video Demo 2–4 phút** lên thư mục Google Drive (12 bước theo đúng trình tự Mentor yêu cầu, đã có đầy đủ hệ thống thật + Telegram 2 kênh hoạt động).
 
 ---
 
 ## 6. Kết luận nghiệm thu hiện tại
 
-**NOT READY TO SUBMIT** (10/10 bài kiểm thử API/DB + 9/9 bài kiểm thử Mobile `390×844` đã **PASS** trên production thật; chỉ còn **M6 — Telegram thật 2 kênh** và **Video Demo** đang ở trạng thái **BLOCKED** chờ cấu hình Telegram Secrets).
+**NOT READY TO SUBMIT** — Toàn bộ **6/6 kịch bản bắt buộc của Mentor (M1–M6)** và **6/6 kịch bản bổ sung (B1–B6)** đều đã **PASS** trên production thật (Supabase + Cloudflare Workers + Telegram Bot `@linhstudio_buiyen_bot` 2 kênh). Chỉ còn duy nhất **Video Demo 2–4 phút trên Google Drive** để hoàn tất bộ hồ sơ bàn giao.
