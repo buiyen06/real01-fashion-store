@@ -26,6 +26,38 @@
 | **M5** | Kiểm tra hiển thị đa màn hình: Mobile `390×844`, Tablet `768×1024`, Desktop `1440×900` (Cửa hàng `/` + `/admin` Chủ shop & Nhân viên) | Mở trình duyệt thật ở cả 3 kích thước, kiểm tra tràn ngang, Hero Lookbook, 4 danh mục hình ảnh, 12 sản phẩm, 17 ảnh, Bảng Size, 4 thẻ KPI dữ liệu thật, tìm kiếm đơn, ảnh thu nhỏ sản phẩm, và tài khoản Nhân viên đóng gói | 0 lỗi console, 0 ảnh vỡ, 0 tràn ngang trên cả 3 kích thước; Nhân viên đóng gói không thấy giá/doanh thu | `console_errors=0`, `17/17` ảnh (Hero + 4 danh mục + 12 sản phẩm) tải sạch, `0px` tràn ngang trên Mobile `390×844`, Tablet `768×1024` (lưới 3 cột) và Desktop `1440×900` (lưới 4 cột); 4 KPI dữ liệu thật & tìm kiếm đơn hoạt động; Nhân viên đóng gói 0 giá/doanh thu | **PASS** |
 | **M6** | Thông báo Telegram bắn thật sang 2 kênh (Chủ shop vs Nhân viên ẩn giá, che SĐT) | Tạo đơn VietQR mẫu `DH2612200015` (420.000đ, SĐT mẫu `0901234567`, địa chỉ `Số 99 Đường Minh Họa, Quận Hoàn Kiếm, Hà Nội`) → bấm "Tôi đã chuyển khoản" → Chủ shop duyệt 1 chạm | Cả 2 nhóm Telegram (`LINH STUDIO - Chủ shop` và `LINH STUDIO - Đóng gói`) nhận tin thật (`status=sent`); kênh Nhân viên không có giá tiền, che SĐT `090***4567`, không hiện số nhà chi tiết | **3/3 sự kiện gửi thật thành công qua `@linhstudio_buiyen_bot`:**<br>- `order_created` (`owner`): `status=sent` (`2026-12-20T01:55:07Z`), `HasPrice=True`, `MaskedPhone=True`, `FullPhone=False`, `HouseAddr=False`<br>- `transfer_reported` (`owner`): `status=sent` (`2026-12-20T01:55:09Z`), `HasPrice=True`, `MaskedPhone=True`<br>- `order_confirmed_packing` (`packer`): `status=sent` (`2026-12-20T01:55:12Z`), **`HasPrice=False`**, **`FullPhone=False`**, **`MaskedPhone=True`**, **`HouseAddr=False`** | **PASS** |
 
+### Bằng chứng trích xuất thực tế từ bảng Outbox `telegram_notifications` (đơn `DH2612200015`)
+
+```text
+1) Key: DH2612200015:order_created | Channel: owner | Status: sent | Attempts: 1 | SentAt: 2026-12-20T01:55:07.673+00:00
+[ĐƠN HÀNG MỚI — LINH STUDIO]
+Mã đơn: DH2612200015
+Thời gian: 20/12/2026 08:55
+Khách: Khách Kiểm Thử Telegram (090***4567)
+Khu vực: Quận Hoàn Kiếm, Hà Nội
+Sản phẩm:
+- Áo Sơ Mi Tơ Lụa Cổ Đức (Kem sữa / M) x1
+Thanh toán: Chuyển khoản VietQR (Chưa thanh toán)
+Tổng cộng: 420,000đ
+
+2) Key: DH2612200015:transfer_reported | Channel: owner | Status: sent | Attempts: 1 | SentAt: 2026-12-20T01:55:09.47+00:00
+[KHÁCH BÁO ĐÃ CHUYỂN KHOẢN — CHỜ ĐỐI SOÁT]
+Mã đơn: DH2612200015
+Khách: Khách Kiểm Thử Telegram (090***4567)
+Số tiền cần đối soát: 420,000đ
+Vui lòng kiểm tra biến động số dư ngân hàng rồi duyệt 1 chạm trên /admin.
+
+3) Key: DH2612200015:packer_packing | Channel: packer | Status: sent | Attempts: 1 | SentAt: 2026-12-20T01:55:12.241+00:00
+[ĐƠN CẦN ĐÓNG GÓI — ĐÃ DUYỆT]
+Mã đơn: DH2612200015
+Người nhận: Khách Kiểm Thử Telegram (090***4567)
+Khu vực giao: Quận Hoàn Kiếm, Hà Nội
+Danh sách đóng gói:
+- Áo Sơ Mi Tơ Lụa Cổ Đức | Màu: Kem sữa | Size: M | SL: 1
+Ghi chú: Giao giờ hành chính (M6 test)
+Vui lòng vào /admin để xem chi tiết giao hàng và chuyển Đang giao hàng sau khi bàn giao.
+```
+
 ---
 
 ## 3. Kết quả kiểm thử nghiệp vụ bổ sung (Nhóm B)
