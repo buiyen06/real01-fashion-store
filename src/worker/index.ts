@@ -410,27 +410,103 @@ app.get('/api/orders/lookup/:token', async (c) => {
   }
 });
 
-// Customer clicks "Tôi đã chuyển khoản"
+// Customer clicks "Tôi đã chuyển khoản" (Expand-Contract: calls report_bank_transfer_v2 with safe fallback on Old DB)
 app.post('/api/orders/lookup/:token/report-transfer', async (c) => {
   const token = c.req.param('token').trim();
   if (!/^[a-f0-9]{24,64}$/i.test(token)) {
     return c.json({ error: 'Mã tra cứu đơn hàng không hợp lệ.' }, 404);
   }
 
+  const holdExpiredMessage =
+    'Thời hạn giữ hàng 30 phút đã kết thúc và tồn kho đã được giải phóng. Nếu bạn đã chuyển khoản sau khi hết hạn, shop đã ghi nhận cảnh báo để kiểm tra sao kê và hỗ trợ tạo đơn mới (nếu còn hàng) hoặc hoàn tiền 100%.';
+
   try {
     const db = new SupabaseClient(c.env);
-    const result = await db.rpc<Record<string, unknown>>('report_bank_transfer', { p_lookup_token: token });
+    let result: Record<string, unknown>;
+
+    try {
+      result = await db.rpc<Record<string, unknown>>('report_bank_transfer_v2', { p_lookup_token: token });
+    } catch (v2Err) {
+      const msg = v2Err instanceof Error ? v2Err.message : '';
+      const v2Missing = msg.includes('PGRST202') || msg.includes('report_bank_transfer_v2') && (msg.includes('Could not find') || msg.includes('does not exist'));
+      if (!v2Missing) throw v2Err;
+
+      // Safe fallback when New Worker runs against Old DB (pre-0006):
+      // Enforce 30-min hold expiry, trigger release_expired_orders, and queue deduped late_transfer_reported alert.
+      const rows = await db.rest<
+        {
+          id: string;
+          order_code: string;
+          customer_name: string;
+          customer_phone: string;
+          total_vnd: number;
+          payment_method: string;
+          order_status: string;
+          payment_status: string;
+          hold_expires_at: string | null;
+        }[]
+      >(
+        `orders?lookup_token=eq.${encodeURIComponent(token)}&select=id,order_code,customer_name,customer_phone,total_vnd,payment_method,order_status,payment_status,hold_expires_at&limit=1`,
+      );
+      const ord = rows?.[0];
+      let isExpiredUnpaid = Boolean(
+        ord &&
+          ord.payment_method === 'vietqr' &&
+          ord.payment_status === 'unpaid' &&
+          ord.order_status === 'pending_confirmation' &&
+          ord.hold_expires_at &&
+          new Date(ord.hold_expires_at).getTime() <= Date.now(),
+      );
+      if (!isExpiredUnpaid && ord && ord.payment_method === 'vietqr' && ord.payment_status === 'unpaid' && ord.order_status === 'cancelled') {
+        const expLogs = await db.rest<{ id: string }[]>(
+          `inventory_logs?order_id=eq.${encodeURIComponent(ord.id)}&change_type=eq.release_expire&select=id&limit=1`,
+        );
+        isExpiredUnpaid = (expLogs?.length || 0) > 0;
+      }
+
+      if (isExpiredUnpaid && ord) {
+        if (ord.order_status === 'pending_confirmation') {
+          await db.rpc('release_expired_orders', { p_variant_ids: null });
+        }
+        const masked = maskPhoneVN(ord.customer_phone);
+        const totalFmt = `${Math.round(ord.total_vnd).toLocaleString('en-US')}đ`;
+        await db.rest('telegram_notifications', {
+          method: 'POST',
+          prefer: 'resolution=ignore-duplicates',
+          body: {
+            order_id: ord.id,
+            channel: 'owner',
+            event_type: 'late_transfer_reported',
+            dedupe_key: `${ord.order_code}:late_transfer_reported`,
+            message_text:
+              `[CẢNH BÁO BÁO CHUYỂN KHOẢN SAU KHI HẾT HẠN 30P]\n` +
+              `Mã đơn (đã hủy tự động): ${ord.order_code}\n` +
+              `Khách: ${ord.customer_name} (${masked})\n` +
+              `Số tiền đơn cũ: ${totalFmt}\n` +
+              `Tồn kho đã được giải phóng. Nếu sao kê ngân hàng có tiền thật từ khách, vui lòng kiểm tra tồn kho để tạo đơn mới liên kết mã đơn cũ hoặc hoàn tiền 100%.`,
+          },
+        });
+        c.executionCtx.waitUntil(dispatchTelegramOutbox(c.env, db, 5).catch(() => {}));
+        return c.json(
+          {
+            order_code: ord.order_code,
+            order_status: 'cancelled',
+            payment_status: 'unpaid',
+            already_reported: false,
+            expired: true,
+            code: 'HOLD_EXPIRED',
+            error: holdExpiredMessage,
+          },
+          409,
+        );
+      }
+
+      result = await db.rpc<Record<string, unknown>>('report_bank_transfer', { p_lookup_token: token });
+    }
+
     c.executionCtx.waitUntil(dispatchTelegramOutbox(c.env, db, 5).catch(() => {}));
     if (result?.expired === true) {
-      return c.json(
-        {
-          ...result,
-          code: 'HOLD_EXPIRED',
-          error:
-            'Thời hạn giữ hàng 30 phút đã kết thúc và tồn kho đã được giải phóng. Nếu bạn đã chuyển khoản sau khi hết hạn, shop đã ghi nhận cảnh báo để kiểm tra sao kê và hỗ trợ tạo đơn mới (nếu còn hàng) hoặc hoàn tiền 100%.',
-        },
-        409,
-      );
+      return c.json({ ...result, code: 'HOLD_EXPIRED', error: holdExpiredMessage }, 409);
     }
     return c.json(result);
   } catch (err) {

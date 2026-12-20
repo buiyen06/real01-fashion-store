@@ -1,7 +1,10 @@
 -- 0006_fix_qa01_hold_expiry.sql
--- Fix QA-01: Enforce 30-minute VietQR hold expiration atomically in report_bank_transfer,
--- preserve late_transfer_reported alert even when Cron/lazy-release cancelled the order first,
--- and re-verify unpaid + expired conditions under FOR UPDATE lock in internal_release_order_hold.
+-- Expand-Contract Fix for QA-01:
+-- 1. Hardens internal_release_order_hold & release_expired_orders with post-lock FOR UPDATE re-verification.
+-- 2. Adds versioned RPC public.report_bank_transfer_v2(TEXT) for New Worker (atomic release + late_transfer_reported alert
+--    both before and after Cron/lazy-release).
+-- 3. Keeps public.report_bank_transfer(TEXT) (v1) strictly backward-compatible for Old Worker:
+--    raises ORDER_CANCELLED (HTTP 409 on Old Worker — NEVER misleading HTTP 200, NEVER extends hold to 24h).
 
 BEGIN;
 
@@ -30,7 +33,6 @@ BEGIN
     RAISE EXCEPTION 'ORDER_NOT_FOUND';
   END IF;
 
-  -- Already cancelled or shipped: idempotently reject double release
   IF v_order.order_status NOT IN ('pending_confirmation', 'confirmed') OR v_order.stock_released = TRUE THEN
     RETURN FALSE;
   END IF;
@@ -39,9 +41,7 @@ BEGIN
     RAISE EXCEPTION 'ORDER_ALREADY_SHIPPED: Không thể hủy đơn đã bàn giao vận chuyển';
   END IF;
 
-  -- Race-condition guard for automatic expiration:
-  -- Re-verify under FOR UPDATE lock that order is STILL pending_confirmation + unpaid VietQR + past hold_expires_at.
-  -- Never auto-cancel an order that was concurrently paid, partially paid, confirmed, or validly reported in time.
+  -- Race-condition guard under FOR UPDATE lock for automatic expiration
   IF p_change_type = 'release_expire' THEN
     IF v_order.order_status <> 'pending_confirmation'
        OR v_order.payment_method <> 'vietqr'
@@ -52,7 +52,6 @@ BEGIN
     END IF;
   END IF;
 
-  -- Release reserved_stock in deterministic variant_id order to avoid deadlocks
   FOR v_item IN
     SELECT oi.variant_id, SUM(oi.quantity)::INTEGER AS qty
     FROM public.order_items oi
@@ -85,7 +84,6 @@ BEGIN
     );
   END LOOP;
 
-  -- Restore coupon usage ONCE if applicable
   IF v_order.coupon_id IS NOT NULL AND v_order.coupon_restored = FALSE THEN
     PERFORM 1 FROM public.coupons WHERE id = v_order.coupon_id FOR UPDATE;
     UPDATE public.coupons
@@ -156,7 +154,8 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.report_bank_transfer(p_lookup_token TEXT)
+-- V2 RPC (called by New Worker): Atomic release + deduped late_transfer_reported alert (before OR after Cron/lazy-release)
+CREATE OR REPLACE FUNCTION public.report_bank_transfer_v2(p_lookup_token TEXT)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -181,9 +180,7 @@ BEGIN
     RAISE EXCEPTION 'INVALID_METHOD: Đơn hàng này không dùng phương thức chuyển khoản';
   END IF;
 
-  -- QA-01A: If Cron or lazy release already cancelled this unpaid VietQR order due to expiration,
-  -- preserve late-transfer awareness for Owner (deduped) and return consistent expired payload
-  -- WITHOUT releasing stock or coupon a second time. Manual cancels (release_cancel) still raise ORDER_CLOSED.
+  -- Case A: Cron or lazy release already cancelled this unpaid VietQR order due to expiration
   IF v_order.order_status = 'cancelled'
      AND v_order.payment_status = 'unpaid'
      AND EXISTS (
@@ -217,7 +214,6 @@ BEGIN
     RAISE EXCEPTION 'ORDER_CLOSED: Đơn hàng đã thay đổi trạng thái (%)', v_order.order_status;
   END IF;
 
-  -- Already reported validly before expiry: return idempotently WITHOUT extending reconcile_due_at
   IF v_order.payment_status = 'pending_reconciliation' OR v_order.transfer_report_count >= 1 THEN
     RETURN jsonb_build_object(
       'order_code', v_order.order_code,
@@ -239,10 +235,9 @@ BEGIN
     );
   END IF;
 
-  -- Evaluate real post-lock timestamp against 30-minute hold deadline
+  -- Case B: Hold expired before Cron/lazy-release ran -> release atomically + queue owner alert
   v_now := clock_timestamp();
   IF v_order.hold_expires_at IS NOT NULL AND v_order.hold_expires_at <= v_now THEN
-    -- Atomically release held stock & coupon ONCE (no RAISE so release commits cleanly)
     PERFORM public.internal_release_order_hold(
       v_order.id,
       'Tự động hủy do quá thời hạn 30 phút chưa báo chuyển khoản',
@@ -250,7 +245,6 @@ BEGIN
       NULL
     );
 
-    -- Preserve late-transfer awareness for Owner per SPEC.md (Câu 2 / Tình huống 13)
     INSERT INTO public.telegram_notifications (order_id, channel, event_type, dedupe_key, message_text)
     VALUES (
       v_order.id,
@@ -273,6 +267,7 @@ BEGIN
     );
   END IF;
 
+  -- Valid transfer report before 30-min hold expiry
   SELECT * INTO v_customer FROM public.customers WHERE phone_normalized = v_order.customer_phone;
   IF v_customer.hold_restricted = TRUE THEN
     v_reconcile_due := COALESCE(v_order.hold_expires_at, v_now + INTERVAL '30 minutes');
@@ -312,11 +307,35 @@ BEGIN
 END;
 $$;
 
+-- V1 RPC (backward-compatible contract for Old Worker / rollback safety):
+-- Never returns misleading HTTP 200 on expired orders and never allows 24h extension after expiry.
+-- Raises ORDER_CANCELLED (which Old Worker's mapPgError maps directly to HTTP 409!).
+CREATE OR REPLACE FUNCTION public.report_bank_transfer(p_lookup_token TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_res JSONB;
+BEGIN
+  v_res := public.report_bank_transfer_v2(p_lookup_token);
+  IF COALESCE((v_res->>'expired')::BOOLEAN, FALSE) = TRUE THEN
+    RAISE EXCEPTION 'ORDER_CANCELLED: Thời hạn giữ hàng 30 phút đã kết thúc. Vui lòng liên hệ LINH STUDIO kèm mã đơn % và ảnh biên lai để được hỗ trợ.',
+      COALESCE(v_res->>'order_code', '');
+  END IF;
+  RETURN v_res;
+END;
+$$;
+
 REVOKE ALL ON FUNCTION public.internal_release_order_hold(UUID, TEXT, TEXT, UUID) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.internal_release_order_hold(UUID, TEXT, TEXT, UUID) TO service_role;
 
 REVOKE ALL ON FUNCTION public.release_expired_orders(UUID[]) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.release_expired_orders(UUID[]) TO service_role;
+
+REVOKE ALL ON FUNCTION public.report_bank_transfer_v2(TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.report_bank_transfer_v2(TEXT) TO service_role;
 
 REVOKE ALL ON FUNCTION public.report_bank_transfer(TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.report_bank_transfer(TEXT) TO service_role;
