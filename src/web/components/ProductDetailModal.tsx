@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Minus, Plus, Ruler, ShoppingBag, X } from 'lucide-react';
 import type { Product, ProductVariant } from '../lib/api';
-import { formatVnd } from '../lib/format';
+import { formatVnd, toDisplayImageUrl } from '../lib/format';
 
 interface Props {
   product: Product | null;
@@ -41,11 +41,12 @@ export function ProductDetailModal({ product, onClose, onOpenSizeChart, onAddToC
   const maxStock = currentVariant?.available_stock ?? 0;
   const isOutOfStock = maxStock <= 0;
 
-  const primaryImage =
+  const primaryImage = toDisplayImageUrl(
     product.images.find((i) => i.color_name === activeColor)?.image_url ||
-    product.images.find((i) => i.is_primary)?.image_url ||
-    product.images[0]?.image_url ||
-    '';
+      product.images.find((i) => i.is_primary)?.image_url ||
+      product.images[0]?.image_url ||
+      '',
+  );
 
   const handleAdd = () => {
     if (!currentVariant || isOutOfStock) return;

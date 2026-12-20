@@ -11,7 +11,7 @@ import {
   type StoreSettings,
   type VietQrInfo,
 } from '../lib/api';
-import { formatVnd } from '../lib/format';
+import { formatVnd, toDisplayImageUrl } from '../lib/format';
 import { SizeChartModal } from '../components/SizeChartModal';
 import { ProductDetailModal } from '../components/ProductDetailModal';
 import { OrderSuccessView } from '../components/OrderSuccessView';
@@ -24,10 +24,10 @@ interface StorefrontResponse {
 }
 
 const CATEGORY_PREVIEW_IMAGE: Record<string, string> = {
-  'vay-dam': '/images/products/ls-vd01.jpg',
-  ao: '/images/products/ls-ao01.jpg',
-  'chan-vay': '/images/products/ls-cv02.jpg',
-  'set-bo': '/images/products/ls-sb01.jpg',
+  'vay-dam': '/images/products/ls-vd01.webp',
+  ao: '/images/products/ls-ao01.webp',
+  'chan-vay': '/images/products/ls-cv02.webp',
+  'set-bo': '/images/products/ls-sb01.webp',
 };
 
 export function StorefrontPage() {
@@ -118,7 +118,7 @@ export function StorefrontPage() {
 
   const addToCart = (product: Product, variant: ProductVariant, quantity: number) => {
     const unitPrice = variant.price_override_vnd ?? product.price_vnd;
-    const imgUrl = product.images.find((i) => i.is_primary)?.image_url || product.images[0]?.image_url || '';
+    const imgUrl = toDisplayImageUrl(product.images.find((i) => i.is_primary)?.image_url || product.images[0]?.image_url || '');
     setCart((prev) => {
       const idx = prev.findIndex((c) => c.variant_id === variant.id);
       if (idx >= 0) {
@@ -356,7 +356,7 @@ export function StorefrontPage() {
 
           <div className="lg:col-span-7 relative min-h-[280px] sm:min-h-[380px] lg:min-h-[520px] order-1 lg:order-2 overflow-hidden bg-[#E7E2DA]">
             <img
-              src="/images/hero-lookbook.jpg"
+              src="/images/hero-lookbook.webp"
               alt="LINH STUDIO Lookbook Campaign"
               className="w-full h-full object-cover object-center"
             />
@@ -526,7 +526,7 @@ export function StorefrontPage() {
             {filteredProducts.map((product) => {
               const totalAvailable = product.variants.reduce((sum, v) => sum + v.available_stock, 0);
               const hasLastOne = product.variants.some((v) => v.available_stock === 1);
-              const imgUrl = product.images.find((i) => i.is_primary)?.image_url || product.images[0]?.image_url || '';
+              const imgUrl = toDisplayImageUrl(product.images.find((i) => i.is_primary)?.image_url || product.images[0]?.image_url || '');
               const uniqueColors = Array.from(new Map(product.variants.map((v) => [v.color_name, v.color_hex])).entries());
 
               return (
@@ -885,7 +885,7 @@ export function StorefrontPage() {
               Local Brand thời trang nữ tối giản, tập trung vào phom dáng thanh lịch và chất liệu thoáng nhẹ.
             </p>
             <p className="mt-3 text-[11px] text-[#78716C]">
-              Hình ảnh Lookbook hiện tại là bộ ảnh mẫu chờ thay bằng ảnh chính thức của shop.
+              Hình ảnh minh họa AI phục vụ giai đoạn chạy thử, chờ thay bằng ảnh chụp chính thức của LINH STUDIO.
             </p>
           </div>
 
